@@ -35,7 +35,7 @@ SOURCES = {'helper': '', 'gh': ' (GitHub CLI)', 'environment': ' (FF_GITHUB_TOKE
 # The kit's images; PyInstaller unpacks them under sys._MEIPASS/assets.
 ASSETS = pathlib.Path(getattr(sys, '_MEIPASS', pathlib.Path(__file__).resolve().parent))/'assets'
 
-# Colours of the asset kit's design tokens (sync/assets/tokens.json).
+# The window's colours, the same as the pictures in sync/assets.
 TOP = (245, 248, 255)  # window gradient, top
 BOTTOM = (234, 242, 255)  # window gradient, bottom
 WAVE = '#E4EDFE'

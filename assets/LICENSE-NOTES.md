@@ -1,9 +1,9 @@
-# Примечания об источниках и правах
+# Pictures: where they come from
 
-Набор подготовлен для проекта ForeverFlip Sync по предоставленному финальному растровому референсу. Векторные элементы — реконструкция этого референса; исходный редактируемый дизайн-файл не предоставлялся. Интерактивные состояния, CSS и численные токены оформлены для реализации; состояния hover, pressed, focus-visible и disabled являются производными проектными решениями.
+The pictures of ForeverFlip Sync were redrawn for this project from one approved raster reference of
+the window; there is no editable design source. The hover, pressed and disabled states are derived
+from it. 1x, 2x, 3x and 4x are as delivered, 1.25x, 1.5x, 1.75x and 2.5x are reduced from 4x.
 
-Этот файл описывает происхождение материалов и не устанавливает отдельную лицензию на весь набор. Права на исходный референс, название проекта и содержащиеся в нём сторонние обозначения сохраняются за их правообладателями.
-
-Segoe UI используется как установленный в системе шрифт. Файлы шрифтов в набор не включены. Живой текст HTML/CSS зависит от наличия Segoe UI; для резервных шрифтов допускаются различия в метриках. Растровые PNG уже содержат отрисованный текст. Во всех экспортированных SVG текст переведён в контуры, включая логотипы, кнопки и сборные превью; текстовых узлов нет, поэтому установленный шрифт для отображения SVG не требуется.
-
-Название GitHub и соответствующий знак являются обозначениями GitHub, Inc. Названия World of Warcraft и связанные игровые обозначения принадлежат их правообладателям. Их присутствие в интерфейсе указывает на соответствующий сервис или игру и не означает официального партнёрства или одобрения. Реконструкция не изменяет применимые права и правила использования этих обозначений.
+This note states their origin and is not a separate licence. Rights in the reference, the project
+name and any third-party marks stay with their owners. World of Warcraft and related names belong to
+Blizzard Entertainment; showing them does not mean partnership or endorsement.
