@@ -56,7 +56,7 @@ import profiles  # noqa: E402
 import self_update  # noqa: E402
 
 # The release this helper ships with; `devflow.py release` writes it with the addon's version.
-VERSION = "3.4.0"
+VERSION = "3.5.0-beta.1"
 DEFAULT_REPO = "ErorNya/ForeverFlip-Data"
 ADDON_REPO = "ErorNya/ForeverFlip"
 UPDATE_EVERY = 6 * 3600  # how often new addon releases are looked for
