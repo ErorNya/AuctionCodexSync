@@ -61,7 +61,9 @@ def _branded(text) -> tuple | None:
     m = re.match(r"^v?(\d)\.(\d)\.(\d+)(.*)$", str(text))
     if not m or int(m[1] + m[2]) < 34:
         return None
-    return int(m[1] + m[2]), m[3], m[4]
+    beta = re.match(r"^-beta\.(\d+)$", m[4])  # 3.5.0-beta.1 is "0x35b", the next one "0x35b2"
+    rest = m[4] if not beta else "b" if beta[1] == "1" else "b" + beta[1]
+    return int(m[1] + m[2]), m[3], rest
 
 
 def brand(version) -> str:
