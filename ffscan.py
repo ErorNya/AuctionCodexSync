@@ -342,6 +342,8 @@ def check(scan: RawScan, now: float) -> str | None:
     repository checks again before archiving."""
     if not re.fullmatch(r"[^|\n]+-(Alliance|Horde|Neutral|Server)", scan.scope):
         return "bad auction house name"
+    if scan.scope.startswith("?-"):
+        return "the game gave no realm name"
     if scan.at > now + 600:
         return "the scan is from the future"
     if now - scan.at > MAX_AGE:
