@@ -57,6 +57,7 @@ class Tray:
         menu = pystray.Menu(
             pystray.MenuItem('Open ForeverFlip Sync', lambda: self.send('open'), default=True),
             pystray.MenuItem('Sync now', lambda: self.send('sync')),
+            pystray.MenuItem('Community Discord', lambda: self.send('discord')),
             pystray.Menu.SEPARATOR,
             pystray.MenuItem('Quit', lambda: self.send('quit')),
         )

@@ -44,8 +44,6 @@ class _Reader:
     # A whole quoted string, escapes included, matched in one step, then its escapes replaced in
     # one split: a saved full scan is one string of several megabytes (6.5 MB took 235 ms read
     # piece by piece between escapes, 150 ms this way; a character at a time took most of a minute).
-    BODY = {'"': re.compile(r'"([^"\\]*(?:\\[\s\S][^"\\]*)*)"'),
-            "'": re.compile(r"'([^'\\]*(?:\\[\s\S][^'\\]*)*)'")}
     ESCAPE = re.compile(r"\\(\d{1,3}|[\s\S])")
 
     def __init__(self, text: str):
@@ -94,13 +92,27 @@ class _Reader:
         raise LuaError(f"unexpected {c!r} at {self.i}")
 
     def string(self):
-        m = self.BODY[self.s[self.i]].match(self.s, self.i)
-        if not m:
+        # str.find, not a regex: a scan's rows are one string of 7 MB, and matching it character by
+        # character held the interpreter (and so the window) for a tenth of a second at a time.
+        s = self.s
+        quote, start = s[self.i], self.i + 1
+        end = s.find(quote, start)
+        while end >= 0:
+            back = end - 1
+            while back >= start and s[back] == "\\":
+                back -= 1
+            if (end - 1 - back) % 2 == 0:  # not escaped
+                break
+            end = s.find(quote, end + 1)
+        if end < 0:
             raise LuaError("unfinished string")
-        self.i = m.end()
-        body = m.group(1)
-        if "\\" not in body:
+        self.i = end + 1
+        body = s[start:end]
+        slashes = body.count("\\")
+        if not slashes:
             return body
+        if slashes == body.count("\\n"):  # only line ends, as in a scan's rows
+            return body.replace("\\n", "\n")
         parts = self.ESCAPE.split(body)
         escapes = self.ESCAPES
         parts[1::2] = [chr(int(e)) if e[0] in "0123456789" else escapes.get(e, e) for e in parts[1::2]]
@@ -258,9 +270,10 @@ def parse_rows(text: str) -> list:
     return rows
 
 
-def scans_from_saved_variables(text: str, skip=None) -> list[RawScan]:
+def scans_from_saved_variables(text: str, skip=None, parse: bool = True) -> list[RawScan]:
     """Raw scans the addon kept in ForeverFlipRaw (newest first). Scans named in `skip`
-    ("scope@time", already shared) come without their rows parsed."""
+    ("scope@time", already shared) come without their rows parsed; with `parse` off none are, and
+    the caller parses each (parse_rows of its text) when it gets to it."""
     data = lua_assignment(text, "ForeverFlipRaw")
     if not isinstance(data, dict):
         return []
@@ -271,7 +284,7 @@ def scans_from_saved_variables(text: str, skip=None) -> list[RawScan]:
     for s in scans:
         if isinstance(s, dict) and s.get("scope") and s.get("at") and isinstance(s.get("rows"), str):
             skipped = skip is not None and f'{s["scope"]}@{int(s["at"])}' in skip
-            rows = parse_rows(s["rows"]) if s.get("count") and not skipped else []
+            rows = parse_rows(s["rows"]) if parse and s.get("count") and not skipped else []
             seal = s.get("seal")
             out.append(RawScan(scope=s["scope"], at=int(s["at"]), realm=s.get("realm") or "",
                                faction=s.get("faction") or "", addon=str(s.get("addon") or ""),

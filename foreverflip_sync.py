@@ -56,7 +56,7 @@ import profiles  # noqa: E402
 import self_update  # noqa: E402
 
 # The release this helper ships with; `devflow.py release` writes it with the addon's version.
-VERSION = "3.3.0"
+VERSION = "3.4.0"
 DEFAULT_REPO = "ErorNya/ForeverFlip-Data"
 ADDON_REPO = "ErorNya/ForeverFlip"
 UPDATE_EVERY = 6 * 3600  # how often new addon releases are looked for
@@ -150,7 +150,7 @@ class GitHub:
     def __init__(self, repo: str, token: str | None):
         self.repo, self.token = repo, token
 
-    def request(self, method: str, path: str, value=None):
+    def request(self, method: str, path: str, value=None, hops: int = 2):
         data = json.dumps(value).encode() if value is not None else None
         req = urllib.request.Request(API + path, data=data, method=method)
         req.add_header("Accept", "application/vnd.github+json")
@@ -160,8 +160,16 @@ class GitHub:
             req.add_header("Authorization", f"Bearer {self.token}")
         if data:
             req.add_header("Content-Type", "application/json")
-        with urllib.request.urlopen(req, timeout=300) as resp:
-            body = resp.read()
+        try:
+            with urllib.request.urlopen(req, timeout=300) as resp:
+                body = resp.read()
+        except urllib.error.HTTPError as exc:
+            # A renamed account or repository answers a POST with 307, which urllib does not follow:
+            # every upload failed. Only GitHub's own API is followed, as the token goes with it.
+            target = exc.headers.get("Location") if exc.headers else None
+            if hops and exc.code in (301, 307, 308) and target and target.startswith(API + "/"):
+                return self.request(method, target[len(API):], value, hops - 1)
+            raise
         return json.loads(body) if body else None
 
     def create_gist(self, description: str, files: dict[str, str]) -> dict:
@@ -249,14 +257,18 @@ def shareable_scans(game: pathlib.Path, state: dict, paths=None):
     done = set(state.setdefault("uploaded", []))
     for path in saved_variable_files(game) if paths is None else paths:
         try:
-            scans = ffscan.scans_from_saved_variables(raw_section(path), skip=done)
+            scans = ffscan.scans_from_saved_variables(raw_section(path), skip=done, parse=False)
         except (ffscan.LuaError, ValueError, OSError) as exc:
             log(f"Cannot read {path}: {exc}")
             continue
-        for scan in scans:
+        # One scan's rows at a time: all eight parsed at once took 650 MB.
+        while scans:
+            scan = scans.pop(0)
             ident = f"{scan.scope}@{scan.at}"
             if ident in done:
                 continue
+            if not scan.rows and scan.text:
+                scan.rows = ffscan.parse_rows(scan.text)
             when = time.strftime("%d.%m %H:%M", time.localtime(scan.at))
             why = ffscan.check(scan, time.time())
             if why:
@@ -375,6 +387,17 @@ SCOPE_KEY = re.compile(rb'\["([^"\]]+-(?:Alliance|Horde|Neutral|Server))"\]\s*=\
 _SCOPES: dict[str, tuple] = {}  # path: ((mtime_ns, size), scopes): the file is read again only when it changes
 
 
+def scope_keys(data: bytes, piece: int = 4_000_000) -> set[str]:
+    """The auction house keys in a saved file, read a few MB at a time (cut at line ends)."""
+    found, start = set(), 0
+    while start < len(data):
+        end = data.find(b"\n", start + piece)
+        end = len(data) if end < 0 else end + 1
+        found.update(SCOPE_KEY.findall(data, start, end))
+        start = end
+    return {m.decode("utf-8", errors="replace") for m in found}
+
+
 def my_scopes(game: pathlib.Path) -> set[str]:
     """Auction houses the player uses: the markets keys in ForeverFlip's saved data (Retail's realm-wide
     houses end in -Server)."""
@@ -385,12 +408,13 @@ def my_scopes(game: pathlib.Path) -> set[str]:
             mark = (st.st_mtime_ns, st.st_size)
             known = _SCOPES.get(str(path))
             if known is None or known[0] != mark:
-                found = {m.decode("utf-8", errors="replace") for m in SCOPE_KEY.findall(path.read_bytes())}
+                found = scope_keys(path.read_bytes())
                 known = _SCOPES[str(path)] = (mark, found)
         except OSError:
             continue
         scopes.update(known[1])
-    return scopes
+    # "?-Alliance" and "-Alliance" are what the addon wrote while the client gave no realm name.
+    return {s for s in scopes if not s.startswith(("?-", "-"))}
 
 
 def market_path(market: str, file: str) -> str:
@@ -398,18 +422,24 @@ def market_path(market: str, file: str) -> str:
     return f"{market}/{file}" if market else file
 
 
-def fetch_status(repo: str, market: str = "") -> dict | None:
-    """shared/status.json of the data repository (aggregate.write_status), or None when it has none
-    yet or it cannot be read: then the summaries are used as before."""
-    url = RAW_URL.format(repo=repo, file=market_path(market, "status.json"))
+def fetch_shared(repo: str, path: str) -> str | None:
+    """A file under shared/ of the data repository, or None when it has none."""
+    url = RAW_URL.format(repo=repo, file=path)
     req = urllib.request.Request(url, headers={"User-Agent": f"ForeverFlipSync/{VERSION}"})
     try:
         with urllib.request.urlopen(req, timeout=60) as resp:
-            status = json.loads(resp.read().decode("utf-8"))
+            return resp.read().decode("utf-8")
     except urllib.error.HTTPError as exc:
         if exc.code == 404:
             return None
         raise
+
+
+def fetch_status(repo: str, market: str = "") -> dict | None:
+    """shared/status.json of the data repository (aggregate.write_status), or None when it has none
+    yet or it cannot be read: then the summaries are used as before."""
+    try:
+        status = json.loads(fetch_shared(repo, market_path(market, "status.json")) or "null")
     except ValueError:
         return None
     return status if isinstance(status, dict) and isinstance(status.get("markets"), dict) else None
@@ -447,15 +477,7 @@ def download_shared(game: pathlib.Path, repo: str, uploaded: list[str] | None = 
         wanted.append((scope, extra))
 
     def fetch(scope):
-        url = RAW_URL.format(repo=repo, file=urllib.parse.quote(market_path(market, scope_file(scope))))
-        req = urllib.request.Request(url, headers={"User-Agent": f"ForeverFlipSync/{VERSION}"})
-        try:
-            with urllib.request.urlopen(req, timeout=60) as resp:
-                return resp.read().decode("utf-8")
-        except urllib.error.HTTPError as exc:
-            if exc.code == 404:
-                return None
-            raise
+        return fetch_shared(repo, urllib.parse.quote(market_path(market, scope_file(scope))))
 
     # The houses' files come at once, not one after another: each is a separate request.
     with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
@@ -528,7 +550,8 @@ def update_addon(game: pathlib.Path, release: dict, backups: pathlib.Path | None
     backups = backups or config_dir() / "addon-backups"
     result = addon_update.install(game, release, backups, f"ForeverFlipSync/{VERSION}")
     when = "restart the game (files were added or removed)" if result["restart"] else "use /reload in game"
-    log(f"ForeverFlip updated from {result['previous'] or 'nothing'} to {result['version']}"
+    previous = addon_update.brand(result['previous']) if result['previous'] else 'nothing'
+    log(f"ForeverFlip updated from {previous} to {addon_update.brand(result['version'])}"
         f"{' (beta)' if release.get('beta') else ''}: {when}. The previous version is kept in {backups}.")
     return result
 
@@ -549,7 +572,7 @@ def addon_pass(game: pathlib.Path, config: dict, install: bool | None = None) ->
     if release is None:
         return status
     if status["development"]:
-        log(f"ForeverFlip {release['version']} is out; this installation is a development copy and is left alone.")
+        log(f"ForeverFlip {addon_update.brand(release['version'])} is out; this installation is a development copy and is left alone.")
         return status
     if automatic if install is None else install:
         profile = profiles.find_install(config, game)
@@ -557,7 +580,7 @@ def addon_pass(game: pathlib.Path, config: dict, install: bool | None = None) ->
                             if profile else update_addon(game, release))
         status["installed"], status["release"] = release["version"], None
     else:
-        log(f"ForeverFlip {release['version']}{' (beta)' if release['beta'] else ''} is available: {release['page']}")
+        log(f"ForeverFlip {addon_update.brand(release['version'])}{' (beta)' if release['beta'] else ''} is available: {release['page']}")
     return status
 
 
@@ -633,54 +656,58 @@ def _when(at) -> str:
 
 
 def community_status(state: dict) -> list[str]:
-    """The real state of the community exchange, in lines for the window, keeping three things
-    apart: what this helper uploaded (and when), what the data repository published (and when), and
-    what was downloaded into the game (and when). Per auction house: its newest community scan or
-    "No community price yet" with the reason; shared scans still waiting for another player's
-    confirming scan."""
+    """The community exchange for the window, as few lines as say it: an error if the last pass
+    failed, one line per auction house, and one line about the player's own shared scans. When
+    it all went well is on the window's Prices line, and the footer says to /reload."""
     exchange = state.get("exchange") or {}
     lines = []
     ok_at, error_at = exchange.get("ok_at"), exchange.get("error_at") or 0
-    lines.append(f"Last exchange {_when(ok_at)}" if ok_at else "No successful exchange yet")
     if exchange.get("error") and error_at >= (ok_at or 0):
-        lines.append(f"Last error {_when(error_at)}: {exchange['error']}")
-    if exchange.get("shared_at"):
-        lines.append(f"Uploaded: your last scan was sent {_when(exchange['shared_at'])}")
-    if exchange.get("downloaded_at"):
-        lines.append(f"Downloaded: community data written for the game {_when(exchange['downloaded_at'])} "
-                     f"(/reload in game to read it)")
+        lines.append(f"Error {_when(error_at)} · {exchange['error']}")
     newest_shared = {}
     for ident in state.get("uploaded") or []:
         scope, at = ident.rsplit("@", 1)[0], scan_time(ident)
         newest_shared[scope] = max(newest_shared.get(scope, 0), at)
     for scope, info in sorted((exchange.get("scopes") or {}).items()):
+        if scope.startswith(("?-", "-")):
+            continue
         scans, own = info.get("scans") or 0, info.get("own") or 0
-        published = f", published {_when(info['published_at'])}" if info.get("published_at") else ""
-        if info.get("reason"):
-            lines.append(f"{scope}: No community price yet ({info['reason']}){published}")
+        reason = info.get("reason")
+        if reason:
+            said = SHORT_REASONS.get(reason, reason)
         elif not scans:
-            lines.append(f"{scope}: No community price yet (no scan of it is published)")
+            said = "nothing published yet"
         elif scans <= own:
-            lines.append(f"{scope}: No community price yet (only your own scans are published; "
-                         f"the addon has them already)")
-        elif info.get("latest"):
-            lines.append(f"{scope}: {scans} community scans, newest {_when(info['latest'])}{published}")
+            said = "only your own scans so far"
         else:
-            lines.append(f"{scope}: {scans} community scans{published}")
+            said = f"{scans} scans" + (f", newest {_when(info['latest'])}" if info.get("latest") else "")
         mine = newest_shared.get(scope)
-        if mine and mine > (info.get("latest") or 0) and not info.get("reason"):
-            lines.append(f"{scope}: your scan of {_when(mine)} is uploaded, not published yet")
+        if mine and mine > (info.get("latest") or 0) and not reason:
+            said += " · yours not published yet"
+        lines.append(f"{house_name(scope)}: {said}")
     results = (state.get("results") or {}).values()
-    waiting = sum(1 for r in results if r.get("outcome") == "waiting")
-    if waiting:
-        lines.append(f"{waiting} shared scan(s) wait for another player's scan of the same auction house "
-                     f"to confirm them")
-    refused = sum(1 for r in results if r.get("outcome") == "refused")
-    if refused:
-        lines.append(f"{refused} shared scan(s) were refused (see the activity)")
-    if state.get("pending"):
-        lines.append(f"{len(state['pending'])} shared scan(s) are being checked by the data repository")
+    counts = (("being checked", len(state.get("pending") or [])),
+              ("awaiting a second player", sum(1 for r in results if r.get("outcome") == "waiting")),
+              ("refused", sum(1 for r in results if r.get("outcome") == "refused")))
+    parts = [f"{n} {what}" for what, n in counts if n]
+    if exchange.get("shared_at"):
+        parts.insert(0, f"sent {_when(exchange['shared_at'])}")
+    if parts:
+        lines.append("Your scans: " + ", ".join(parts))
     return lines
+
+
+# The data repository's reasons (aggregate.py), as the window says them.
+SHORT_REASONS = {
+    "no scan of it is published yet": "nothing published yet",
+    "the newest published scan is more than 7 days old": "prices older than 7 days",
+}
+
+
+def house_name(scope: str) -> str:
+    """"CAMWOW EU4 Realm 3 PvE-Alliance" -> "CAMWOW EU4 Realm 3 PvE (Alliance)"."""
+    realm, _, side = scope.rpartition("-")
+    return f"{realm} ({side})" if realm else scope
 
 
 class SyncSession:
@@ -690,6 +717,7 @@ class SyncSession:
         self.config = config or {}
         self.last_seen = {}
         self.next_download = self.next_follow = self.retry_at = 0.0
+        self.failures = 0
 
     def refresh_credentials(self, config, force=False):
         if self.upload and (force or not self.token):
@@ -725,11 +753,14 @@ class SyncSession:
                              paths=None if force else changed, download=download,
                              checkpoint=lambda: save_json(self.state_path, self.state), config=self.config)
         except (urllib.error.URLError, OSError, ValueError, SyncError):
-            self.retry_at = time.monotonic() + 30
+            # 30 s, then twice as long each time: GitHub down or over its limit is not asked every
+            # half minute for hours.
+            self.failures += 1
+            self.retry_at = time.monotonic() + min(30 * 2 ** (self.failures - 1), 900)
             raise
         else:
             self.last_seen = before  # a save made during the transfer must trigger another pass
-            self.retry_at = 0
+            self.retry_at = self.failures = 0
             self.next_follow = time.monotonic() + 60
             if download:
                 # Just after an upload the data repository has not published it yet: look again soon
@@ -782,6 +813,11 @@ def runtime_check(check_gui=True, check_network=False):
             if sync_gui.Images(root, sync_gui.Scale(root)).get('app-icon') is None:
                 raise RuntimeError(f'The window images are missing from {sync_gui.ASSETS}')
             root.update_idletasks()
+            import smooth
+            if getattr(sys, 'frozen', False):
+                if not smooth.available():
+                    raise RuntimeError('Pillow cannot draw into the window (smooth edges)')
+                smooth.picture(root, (0, 0, 8, 8), lambda c: c.create_oval(0, 0, 8, 8, fill='#000000'))
         finally:
             root.destroy()
     if check_network:
@@ -827,7 +863,8 @@ def main(argv=None) -> int:
             log(f"Addon update: {describe(exc)}.")
             return 1
         if not status.get("result") and status.get("release") is None:
-            log(f"ForeverFlip {status['installed'] or '(not installed)'} is the newest"
+            have = addon_update.brand(status['installed']) if status['installed'] else '(not installed)'
+            log(f"ForeverFlip {have} is the newest"
                 f"{' (beta releases included)' if status['beta'] else ''}.")
         return 0
     if args.logout:
@@ -854,7 +891,7 @@ def main(argv=None) -> int:
     upload = not args.download_only and (args.upload or bool(config.get('upload', False)))
     token = find_token(config) if upload else None
     session = SyncSession(game, repo, state, state_path, token, upload, config)
-    log(f"ForeverFlip Sync {VERSION}: {game}; {'sharing and downloads' if token else 'downloads only'}.")
+    log(f"ForeverFlip Sync {addon_update.sync_brand(VERSION)}: {game}; {'sharing and downloads' if token else 'downloads only'}.")
     next_update = 0.0
     while True:
         failed = False
@@ -868,7 +905,7 @@ def main(argv=None) -> int:
             if args.once or session.due():
                 session.sync(force=args.once)
         except (urllib.error.URLError, OSError, ValueError, SyncError) as exc:
-            log(f"{exc}. Retrying in 30 seconds; unsent scans are kept.")
+            log(f"{exc}. Trying again soon; unsent scans are kept.")
             failed = True
         if args.once:
             return 1 if failed else 0

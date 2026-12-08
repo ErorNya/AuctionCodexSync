@@ -56,6 +56,33 @@ def toc_version(text: str) -> str | None:
     return m.group(1) if m else None
 
 
+def _branded(text) -> tuple | None:
+    """(number from 0x34 on, patch, suffix) of a version that has a name, else None."""
+    m = re.match(r"^v?(\d)\.(\d)\.(\d+)(.*)$", str(text))
+    if not m or int(m[1] + m[2]) < 34:
+        return None
+    return int(m[1] + m[2]), m[3], m[4]
+
+
+def brand(version) -> str:
+    """The addon's version as players see it: 3.4.0 is "0x34", up to "0x99" (Util.lua: U.brand)."""
+    found = _branded(version)
+    if not found:
+        return str(version)
+    number, patch, rest = found
+    return f"0x{number}" + (f".{patch}" if patch != "0" else "") + rest
+
+
+def sync_brand(version) -> str:
+    """The Sync helper's version as players see it: 3.4.0 is "0xAB", 3.5.0 "0xAC", up to "0xZZ"."""
+    found = _branded(version)
+    if not found:
+        return str(version)
+    number, patch, rest = found
+    high, low = divmod(number - 34 + 1, 26)
+    return f"0x{chr(65 + high)}{chr(65 + low)}" + (f".{patch}" if patch != "0" else "") + rest
+
+
 def installed_version(game: pathlib.Path) -> str | None:
     try:
         return toc_version((addon_folder(game) / f"{ADDON}.toc").read_text(encoding="utf-8-sig", errors="replace"))

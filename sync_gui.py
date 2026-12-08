@@ -23,6 +23,8 @@ from tkinter import filedialog, font as tkfont, messagebox, ttk
 import addon_update
 import autostart
 import github_login
+import single_instance
+import smooth
 import profiles
 import self_update
 import tray
@@ -54,6 +56,7 @@ BUTTON = '#EBF2FF'
 BUTTON_HOVER = '#E2EDFF'
 BUTTON_LINE = '#ADC0E8'
 TRACK_OFF = '#BCCBE5'
+DISCORD = 'https://discord.gg/6MqMFwWHwx'  # the addon's community
 SUBTITLE = 'Community prices and updates for WoW Forever'
 TONES = {'ok': '#16A34A', 'busy': ACCENT, 'warn': '#F08C1A', 'error': '#DC2626', 'idle': FAINT}
 
@@ -155,6 +158,7 @@ def fonts(root):
         'subtitle': (base, 9),
         'status': (base, 10),
         'label': (base, 9, 'bold'),
+        'join': (base, 11, 'bold'),
         'body': (base, 10),
         'hint': (base, 9),
         'button': (base, 10),
@@ -166,7 +170,12 @@ def fonts(root):
 
 
 def rounded(canvas, x1, y1, x2, y2, r, fill='', outline='', width=1, tags=()):
-    """A rounded rectangle from true quarter circles: a filled body, then its outline if any."""
+    """A rounded rectangle, with smooth corners on a canvas."""
+    smooth.draw(canvas, (x1, y1, x2, y2), lambda c: _rounded(c, x1, y1, x2, y2, r, fill, outline, width, tags), tags)
+
+
+def _rounded(canvas, x1, y1, x2, y2, r, fill, outline, width, tags):
+    """A filled body from true quarter circles, then its outline if any."""
     r = max(0.0, min(r, (x2 - x1) / 2, (y2 - y1) / 2))
     d = 2 * r
     if fill:
@@ -186,6 +195,11 @@ def rounded(canvas, x1, y1, x2, y2, r, fill='', outline='', width=1, tags=()):
 # --- Icons: drawn around (cx, cy) in a box of size s ---------------------------------------------------
 
 def icon(canvas, name, cx, cy, s, color, bg=TILE):
+    box = (cx - s * 0.6, cy - s * 0.6, cx + s * 0.6, cy + s * 0.6)
+    smooth.draw(canvas, box, lambda c: _icon(c, name, cx, cy, s, color, bg))
+
+
+def _icon(canvas, name, cx, cy, s, color, bg):
     w = max(1.5, s / 13)
     u = s / 24.0
 
@@ -495,6 +509,56 @@ class LinkButton(Widget, tk.Label):
         self.configure(fg=FAINT if self.disabled else ACCENT, cursor='arrow' if self.disabled else 'hand2')
 
 
+class DiscordBanner(tk.Canvas):
+    """The way to the community, in Discord's colour: a speech bubble, what is there and a Join
+    button. The whole strip is the link."""
+
+    HEIGHT = 58
+    COLOUR, HOVER = '#5865F2', '#4752C4'
+    SOFT = '#E0E3FF'  # the second line on the colour
+    TITLE = 'Join our Discord'
+    TEXT_LINE = 'Questions, trading tips and bug reports'
+
+    def __init__(self, master, command, fonts, s, bg):
+        super().__init__(master, height=s(self.HEIGHT), bg=bg, highlightthickness=0, bd=0, cursor='hand2')
+        self.command, self.f, self.s, self.hover = command, fonts, s, False
+        self.bind('<ButtonRelease-1>', lambda _: self.command())
+        self.bind('<Enter>', lambda _: self.set_hover(True))
+        self.bind('<Leave>', lambda _: self.set_hover(False))
+        self.bind('<Configure>', lambda _: self.draw())
+
+    def set_hover(self, value):
+        self.hover = value
+        self.draw()
+
+    def draw(self):
+        s, f = self.s, self.f
+        w, h = self.winfo_width(), s(self.HEIGHT)
+        self.delete('all')
+        if w <= 1:
+            return
+        colour = self.HOVER if self.hover else self.COLOUR
+        rounded(self, 0, 0, w - 1, h - 1, s(11), fill=colour, outline=colour)
+        # a speech bubble with three dots
+        x, y = s(16), s(15)
+
+        def bubble(c):
+            _rounded(c, x, y, x + s(32), y + s(23), s(9), '#FFFFFF', '', 1, ())
+            c.create_polygon(x + s(7), y + s(20), x + s(7), y + s(30), x + s(17), y + s(22), fill='#FFFFFF',
+                             outline='')
+            for i in range(3):
+                cx, cy, r = x + s(9 + 7 * i), y + s(11.5), s(2.2)
+                c.create_oval(cx - r, cy - r, cx + r, cy + r, fill=colour, outline='')
+        smooth.draw(self, (x, y, x + s(32), y + s(30)), bubble)
+        tx = x + s(46)
+        self.create_text(tx, s(19), text=self.TITLE, font=f['join'], fill='#FFFFFF', anchor='w')
+        self.create_text(tx, s(39), text=self.TEXT_LINE, font=f['hint'], fill=self.SOFT, anchor='w')
+        bw, bh = measure(f['join'], 'Join') + s(40), s(32)
+        bx, by = w - bw - s(14), (h - bh) / 2
+        rounded(self, bx, by, bx + bw, by + bh, bh / 2, fill=self.SOFT if self.hover else '#FFFFFF')
+        self.create_text(bx + bw / 2, by + bh / 2, text='Join', font=f['join'], fill=colour)
+
+
 class ActivityBar(tk.Canvas):
     """A thin moving bar while something runs; empty otherwise."""
 
@@ -541,9 +605,8 @@ def tray_icons(folder=ASSETS):
 
 
 def community_lines(lines):
-    """The exchange's lines for the window, without the download line: the Prices line and the
-    footer already say when it came and that /reload reads it."""
-    return '\n'.join(line for line in lines if not line.startswith('Downloaded:'))
+    """The exchange's lines for the window."""
+    return '\n'.join(lines)
 
 
 def fit(font, text: str, width: int) -> str:
@@ -562,6 +625,9 @@ def shorten(path: str, limit: int = 46) -> str:
 
 
 class SyncWindow:
+    instance = None  # launch(): another start asks it to show this window
+    failures = 0
+
     def __init__(self, root, args, config, folder, core):
         self.root, self.args, self.config, self.folder, self.core = root, args, config, folder, core
         self.events = queue.Queue()
@@ -710,6 +776,10 @@ class SyncWindow:
             self.autostart_button.state(['disabled'])
         elif self.autostart_on.get() and autostart.refresh():  # moved or updated: point at this copy
             core.log('Start with Windows now starts this copy of the helper.')
+
+        # The community, between the settings and the footer.
+        self.discord = DiscordBanner(self.bg, self.open_discord, f, s, hexcolor(BOTTOM))
+        self.discord_item = self.bg.create_window(0, 0, anchor='nw', window=self.discord)
 
         # Footer: the in-game step, and the activity log behind a link.
         self.foot = tk.Frame(self.bg, bg=hexcolor(BOTTOM))
@@ -883,9 +953,15 @@ class SyncWindow:
         if self.tone_name == 'busy':
             # A ring with a turning arc (self.spin): the work goes on.
             r = s(9)
-            c.create_oval(icon_x - r, cy - r, icon_x + r, cy + r, outline=TILE, width=s(3), tags='status')
-            c.create_arc(icon_x - r, cy - r, icon_x + r, cy + r, start=self.spin_angle, extent=110, style='arc',
-                         outline=tone, width=s(3), tags=('status', 'spinner'))
+            self.spin_at = (icon_x, cy, r, tone)
+            self.spin_shown = None
+            if smooth.available():
+                c.create_image(0, 0, anchor='nw', tags=('status', 'spinner'))
+                self.show_spinner()
+            else:
+                c.create_oval(icon_x - r, cy - r, icon_x + r, cy + r, outline=TILE, width=s(3), tags='status')
+                c.create_arc(icon_x - r, cy - r, icon_x + r, cy + r, start=self.spin_angle, extent=110,
+                             style='arc', outline=tone, width=s(3), tags=('status', 'spinner'))
         else:
             before = set(c.find_all())
             glyph = {'ok': 'check', 'error': 'alert', 'idle': 'ring'}.get(self.tone_name, 'alert')
@@ -930,7 +1006,10 @@ class SyncWindow:
         c.itemconfigure(self.inner_item, width=card_w - 2 * inner_pad)
         c.coords(self.progress_item, margin + s(16), card_top - s(10))
         c.itemconfigure(self.progress_item, width=card_w - s(32))
-        foot_y = card_top + card_h + s(14)
+        banner_y = card_top + card_h + s(14)
+        c.coords(self.discord_item, margin, banner_y)
+        c.itemconfigure(self.discord_item, width=card_w)
+        foot_y = banner_y + s(DiscordBanner.HEIGHT) + s(12)
         c.coords(self.foot_item, margin + s(14), foot_y)
         c.itemconfigure(self.foot_item, width=card_w - s(24))
         bottom = foot_y + self.foot.winfo_reqheight()
@@ -971,18 +1050,43 @@ class SyncWindow:
             self.spinning = True
             self.spin()
 
+    SPIN_STEP = 6  # degrees between the spinner's pictures
+
+    def show_spinner(self):
+        """The ring and its arc at the current angle, as one smooth picture."""
+        c, (x, y, r, tone), s = self.bg, self.spin_at, self.s
+        angle = int(self.spin_angle // self.SPIN_STEP) * self.SPIN_STEP % 360
+        if angle == self.spin_shown:
+            return
+        box = (x - r - s(2), y - r - s(2), x + r + s(2), y + r + s(2))
+
+        def paint(p):
+            p.create_oval(x - r, y - r, x + r, y + r, outline=TILE, width=s(3))
+            p.create_arc(x - r, y - r, x + r, y + r, start=angle, extent=110, outline=tone, width=s(3))
+        image, left, top = smooth.picture(c, box, paint)
+        c.coords('spinner', left, top)
+        c.itemconfigure('spinner', image=image)
+        self.spin_image, self.spin_shown = image, angle
+
     def spin(self):
-        """Turns the status ring while busy; only the arc's angle changes, nothing is drawn again."""
+        """Turns the status ring while busy; only its picture changes, nothing else is drawn again."""
         if self.tone_name != 'busy':
             self.spinning = False
             return
         if self.root.winfo_viewable():
             # by the clock (a turn in about a second), so a late frame does not make it stutter
             self.spin_angle = -(time.perf_counter() * 360) % 360
-            self.bg.itemconfigure('spinner', start=self.spin_angle)
+            if smooth.available():
+                if self.bg.find_withtag('spinner'):
+                    self.show_spinner()
+            else:
+                self.bg.itemconfigure('spinner', start=self.spin_angle)
             self.root.after(16, self.spin)
         else:
             self.root.after(250, self.spin)
+
+    def open_discord(self):
+        webbrowser.open(DISCORD)
 
     def toggle_log(self):
         self.log_open = not self.log_open
@@ -1026,7 +1130,7 @@ class SyncWindow:
         self.update_button.state(['disabled'])
         game, config = self.game, dict(self.config)
         if install and self.addon_release:
-            self.addon_text.set(f'Installing {self.addon_release["version"]}…')
+            self.addon_text.set(f'Installing {addon_update.brand(self.addon_release["version"])}…')
 
         def work():
             try:
@@ -1044,17 +1148,19 @@ class SyncWindow:
                 self.core.save_json(self.folder/'config.json', self.config)
             except OSError as error:
                 self.status.set(f'Could not save options: {error}')
-        installed = status.get('installed') or 'Not installed'
+        version = status.get('installed')
+        installed = addon_update.brand(version) if version else 'Not installed'
         release = status.get('release')
+        named = addon_update.brand(release['version']) if release else ''
         self.addon_release = None if status.get('development') else release
-        beta = ' (beta)' if addon_update.is_beta(installed) else ''
+        beta = ' (beta)' if addon_update.is_beta(version) else ''
         if status.get('result'):
             restart = status['result']['restart']
             self.addon_text.set(f'{installed}{beta} — updated, ' + ('restart the game' if restart else '/reload in game'))
         elif release and status.get('development'):
-            self.addon_text.set(f'{installed} — development copy ({release["version"]} is out)')
+            self.addon_text.set(f'{installed} — development copy ({named} is out)')
         elif release:
-            self.addon_text.set(f'{installed}{beta} — {release["version"]}{" (beta)" if release["beta"] else ""} available')
+            self.addon_text.set(f'{installed}{beta} — {named}{" (beta)" if release["beta"] else ""} available')
         else:
             self.addon_text.set(f'{installed}{beta} — up to date')
         self.refresh_update_button()
@@ -1089,19 +1195,21 @@ class SyncWindow:
 
     def show_helper(self, status):
         release = status.get('release')
+        current = addon_update.sync_brand(status.get('current'))
         self.helper_link.pack_forget()
         if not release:
             self.helper_release = None
-            self.helper_text.set(f'{status.get("current")} — up to date')
+            self.helper_text.set(f'{current} — up to date')
             return
         self.helper_release = release
         beta = ' (beta)' if release.get('beta') else ''
+        named = addon_update.sync_brand(release['version'])
         if status.get('frozen'):
-            self.helper_text.set(f'{status.get("current")} — {release["version"]}{beta} available')
+            self.helper_text.set(f'{current} — {named}{beta} available')
             self.helper_link.configure(text='Download')
             self.helper_link.pack(side='left', padx=(self.s(8), 0))
         else:
-            self.helper_text.set(f'{status.get("current")} (sources) — {release["version"]}{beta} is out')
+            self.helper_text.set(f'{current} (sources) — {named}{beta} is out')
 
     def helper_action(self):
         if self.helper_running:
@@ -1111,7 +1219,7 @@ class SyncWindow:
         if not release or exe is None:
             return
         self.helper_running, self.helper_cancel = True, False
-        self.helper_text.set(f'Downloading {release["version"]}…')
+        self.helper_text.set(f'Downloading {addon_update.sync_brand(release["version"])}…')
         self.helper_link.configure(text='Cancel')
         agent = f'ForeverFlipSync/{self.core.VERSION}'
 
@@ -1445,6 +1553,11 @@ class SyncWindow:
         self.output.configure(state='disabled')
 
     def poll(self):
+        # The next look is arranged first: an error while showing an answer once ended the polling,
+        # and the window stood still until it was closed.
+        self.poll_job = self.root.after(250, self.poll)
+        if getattr(self, 'instance', None) and self.instance.asked():
+            self.show_window()
         handled, log_lines = 0, []
         while True:
             try:
@@ -1460,6 +1573,8 @@ class SyncWindow:
                     self.show_window()
                 elif value == 'sync':
                     self.start_sync(force=True)
+                elif value == 'discord':
+                    self.open_discord()
                 elif value == 'quit':
                     self.quitting = True
                     self.tray.hide()
@@ -1498,14 +1613,14 @@ class SyncWindow:
             elif kind == 'helper_done':
                 self.helper_running, self.helper_release = False, None
                 self.helper_link.pack_forget()
-                self.helper_text.set(f'{value["version"]} downloaded — restart the app to use it')
-                self.core.log(f'ForeverFlip Sync {value["version"]} was downloaded and matches its published SHA-256. '
+                self.helper_text.set(f'{addon_update.sync_brand(value["version"])} downloaded — restart the app to use it')
+                self.core.log(f'ForeverFlip Sync {addon_update.sync_brand(value["version"])} was downloaded and matches its published SHA-256. '
                               'It runs from the next start; your settings stay as they are.')
             elif kind == 'helper_error':
                 self.helper_running = False
                 if self.helper_release:
                     self.helper_link.configure(text='Download')
-                    self.helper_text.set(f'{self.helper_release["version"]} available'
+                    self.helper_text.set(f'{addon_update.sync_brand(self.helper_release["version"])} available'
                                          + (' (download cancelled)' if value == 'cancelled' else ' (download failed)'))
                 else:
                     self.helper_text.set('')
@@ -1545,8 +1660,8 @@ class SyncWindow:
             elif kind in ('synced', 'error'):
                 self.set_busy(False)
                 if kind == 'synced':
-                    self.last_sync.set(('Community data downloaded' if value else 'No community data downloaded yet')
-                                       + ' · ' + time.strftime('%H:%M'))
+                    self.last_sync.set((f'{value} community scans' if value else 'No community prices yet')
+                                       + ' · checked ' + time.strftime('%H:%M'))
                     self.status.set('Up to date')
                     self.tone('ok')
                     if self.share.get() and self.account is None:
@@ -1555,12 +1670,11 @@ class SyncWindow:
                     if not self.auto.get():
                         self.status.set(self.status.get()+' · automatic sync paused')
                 else:
-                    self.status.set('Could not finish — retrying in 30 seconds' if self.auto.get() else 'Could not finish — press Sync now')
+                    self.status.set('Could not finish — will try again' if self.auto.get() else 'Could not finish — press Sync now')
                     self.tone('error')
                     self.core.log(value)
                 if self.closing:
-                    self.tray.hide()
-                    self.root.destroy()
+                    self.destroy()
                     return
         if log_lines:
             self.flush_log(log_lines)
@@ -1575,11 +1689,12 @@ class SyncWindow:
             except OSError as error:
                 self.status.set(str(error))
         if self.closing and not self.busy:
-            self.tray.hide()
-            self.root.destroy()
+            self.destroy()
             return
         # A worker's answer is shown within 30 ms while something runs; idle, four looks a second do.
-        self.poll_job = self.root.after(30 if handled or self.busy or self.updating else 250, self.poll)
+        if handled or self.busy or self.updating:
+            self.root.after_cancel(self.poll_job)
+            self.poll_job = self.root.after(30, self.poll)
 
     def close(self):
         # With "Keep running in the tray" the window only hides: syncing and sharing go on.
@@ -1596,11 +1711,14 @@ class SyncWindow:
             self.auto.set(False)
             self.status.set('Finishing the current operation before closing…')
         else:
-            if getattr(self, 'poll_job', None):
-                self.root.after_cancel(self.poll_job)
-            self.progress.stop()
-            self.tray.hide()
-            self.root.destroy()
+            self.destroy()
+
+    def destroy(self):
+        if getattr(self, 'poll_job', None):
+            self.root.after_cancel(self.poll_job)
+        self.progress.stop()
+        self.tray.hide()
+        self.root.destroy()
 
 
 def launch(args, config, folder, core):
@@ -1610,9 +1728,19 @@ def launch(args, config, folder, core):
             ctypes.windll.shcore.SetProcessDpiAwareness(1)
         except (AttributeError, OSError):
             pass
+    instance = single_instance.Instance()
+    if not instance.first:
+        if not getattr(args, 'tray', False):  # a start at sign-in stays quiet
+            instance.ask_to_show()
+        instance.close()
+        return 0
     self_update.cleanup(self_update.running_executable())  # what a finished self-update left behind
     root = tk.Tk()
-    SyncWindow(root, args, config, pathlib.Path(folder), core)
-    root.mainloop()
-    core.LOG_SINK = None
+    window = SyncWindow(root, args, config, pathlib.Path(folder), core)
+    window.instance = instance
+    try:
+        root.mainloop()
+    finally:
+        instance.close()
+        core.LOG_SINK = None
     return 0
