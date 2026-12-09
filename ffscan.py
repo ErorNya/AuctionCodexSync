@@ -533,8 +533,8 @@ def lua_data_file(summaries: list[str], generated: int, uploaded: list[str] | No
 
 
 SHARED_TOC = """## Interface: 16001, 120105
-## Title: ForeverFlip Shared Data
-## Notes: Auction prices shared by the ForeverFlip community. Written by the ForeverFlip Sync helper.
+## Title: Auction Codex Shared Data
+## Notes: Auction prices shared by the Auction Codex community. Written by the Auction Codex Sync helper.
 ## Author: ForeverFlip contributors
 ## Group: ForeverFlip
 ## Category-enUS: Auctions

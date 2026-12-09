@@ -1,4 +1,4 @@
-"""The notification-area (tray) icon of ForeverFlip Sync: the window can close into it and the helper
+"""The notification-area (tray) icon of Auction Codex Sync: the window can close into it and the helper
 keeps syncing and sharing scans in the background.
 
 pystray runs the icon on a thread of its own. Its menu never touches Tk: each choice is handed to
@@ -55,13 +55,13 @@ class Tray:
 
     def _start(self, notice):
         menu = pystray.Menu(
-            pystray.MenuItem('Open ForeverFlip Sync', lambda: self.send('open'), default=True),
+            pystray.MenuItem('Open Auction Codex Sync', lambda: self.send('open'), default=True),
             pystray.MenuItem('Sync now', lambda: self.send('sync')),
             pystray.MenuItem('Community Discord', lambda: self.send('discord')),
             pystray.Menu.SEPARATOR,
             pystray.MenuItem('Quit', lambda: self.send('quit')),
         )
-        self.icon = pystray.Icon('ForeverFlipSync', self.image(), 'ForeverFlip Sync', menu)
+        self.icon = pystray.Icon('ForeverFlipSync', self.image(), 'Auction Codex Sync', menu)
 
         def run():
             icon = self.icon
@@ -71,7 +71,7 @@ class Tray:
                 if notice and not self.told:
                     self.told = True
                     try:
-                        icon.notify(notice, 'ForeverFlip Sync')
+                        icon.notify(notice, 'Auction Codex Sync')
                     except Exception:  # a notice is a courtesy; the icon works without it
                         pass
             try:
@@ -86,7 +86,7 @@ class Tray:
         """The tooltip of the icon: the current status."""
         if self.icon is not None:
             try:
-                self.icon.title = f'ForeverFlip Sync: {text}'[:127]
+                self.icon.title = f'Auction Codex Sync: {text}'[:127]
             except Exception:
                 pass
 

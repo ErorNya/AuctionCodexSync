@@ -317,7 +317,7 @@ def client_market(fields: dict) -> str:
     if space is None:
         product = (fields.get("client") or "").split(" ")[0]
         if product == RETAIL:
-            raise ValueError("the Retail scan does not name its region (update ForeverFlip Sync)")
+            raise ValueError("the Retail scan does not name its region (update Auction Codex Sync)")
         raise ValueError(f"the scan comes from another game ({product}), not WoW Forever or Retail")
     return space
 

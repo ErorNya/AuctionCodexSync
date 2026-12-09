@@ -1,9 +1,9 @@
-"""ForeverFlip Sync: shares full auction house scans through GitHub.
+"""Auction Codex Sync: shares full auction house scans through GitHub.
 
 The game gives addons no network access, so this small program runs next to the game:
 
-1. Upload. When ForeverFlip's SavedVariables file changes (after /reload or logout), the full scans the
-   addon kept (setting "Keep my full scans for the ForeverFlip Sync helper") are checked and shared.
+1. Upload. When Auction Codex's SavedVariables file changes (after /reload or logout), the full scans the
+   addon kept (setting "Keep my full scans for the Auction Codex Sync helper") are checked and shared.
    A scan is refused before sending when it is incomplete, older than 7 days or its seal (the
    checksum the addon computed while reading it) does not match because it was changed. A good scan
    goes, unchanged, into a secret gist of your GitHub account, and an issue in the community data
@@ -12,8 +12,8 @@ The game gives addons no network access, so this small program runs next to the 
    Sync GitHub App (permissions: the player's gists, issues of the data repository).
    Sharing needs a GitHub sign-in: the window's "Sign in with GitHub" button (or --login).
 2. Download. The community summaries of your realms are downloaded and written into the
-   ForeverFlip_Shared addon, which ForeverFlip reads at the next /reload or login. No account needed.
-3. Addon updates. New ForeverFlip releases are installed (or only announced) from GitHub; beta
+   ForeverFlip_Shared addon, which Auction Codex reads at the next /reload or login. No account needed.
+3. Addon updates. New Auction Codex releases are installed (or only announced) from GitHub; beta
    testers also get the pre-releases. See addon_update.py.
 
 Usage:
@@ -399,7 +399,7 @@ def scope_keys(data: bytes, piece: int = 4_000_000) -> set[str]:
 
 
 def my_scopes(game: pathlib.Path) -> set[str]:
-    """Auction houses the player uses: the markets keys in ForeverFlip's saved data (Retail's realm-wide
+    """Auction houses the player uses: the markets keys in Auction Codex's saved data (Retail's realm-wide
     houses end in -Server)."""
     scopes = set()
     for path in saved_variable_files(game):
@@ -551,7 +551,7 @@ def update_addon(game: pathlib.Path, release: dict, backups: pathlib.Path | None
     result = addon_update.install(game, release, backups, f"ForeverFlipSync/{VERSION}")
     when = "restart the game (files were added or removed)" if result["restart"] else "use /reload in game"
     previous = addon_update.brand(result['previous']) if result['previous'] else 'nothing'
-    log(f"ForeverFlip updated from {previous} to {addon_update.brand(result['version'])}"
+    log(f"Auction Codex updated from {previous} to {addon_update.brand(result['version'])}"
         f"{' (beta)' if release.get('beta') else ''}: {when}. The previous version is kept in {backups}.")
     return result
 
@@ -572,7 +572,7 @@ def addon_pass(game: pathlib.Path, config: dict, install: bool | None = None) ->
     if release is None:
         return status
     if status["development"]:
-        log(f"ForeverFlip {addon_update.brand(release['version'])} is out; this installation is a development copy and is left alone.")
+        log(f"Auction Codex {addon_update.brand(release['version'])} is out; this installation is a development copy and is left alone.")
         return status
     if automatic if install is None else install:
         profile = profiles.find_install(config, game)
@@ -580,7 +580,7 @@ def addon_pass(game: pathlib.Path, config: dict, install: bool | None = None) ->
                             if profile else update_addon(game, release))
         status["installed"], status["release"] = release["version"], None
     else:
-        log(f"ForeverFlip {addon_update.brand(release['version'])}{' (beta)' if release['beta'] else ''} is available: {release['page']}")
+        log(f"Auction Codex {addon_update.brand(release['version'])}{' (beta)' if release['beta'] else ''} is available: {release['page']}")
     return status
 
 
@@ -787,7 +787,7 @@ def arguments(argv=None):
     parser.add_argument("--paused", action="store_true", help="open the window with automatic sync paused")
     parser.add_argument("--tray", action="store_true",
                         help="start hidden in the tray (how Windows starts it at sign-in)")
-    parser.add_argument("--update-addon", action="store_true", help="install a newer ForeverFlip release, then exit")
+    parser.add_argument("--update-addon", action="store_true", help="install a newer Auction Codex release, then exit")
     parser.add_argument("--beta", action="store_true", help="be a beta tester: include pre-releases (remembered)")
     parser.add_argument("--no-beta", action="store_true", help="stop getting pre-releases (remembered)")
     account = parser.add_mutually_exclusive_group()
@@ -864,7 +864,7 @@ def main(argv=None) -> int:
             return 1
         if not status.get("result") and status.get("release") is None:
             have = addon_update.brand(status['installed']) if status['installed'] else '(not installed)'
-            log(f"ForeverFlip {have} is the newest"
+            log(f"Auction Codex {have} is the newest"
                 f"{' (beta releases included)' if status['beta'] else ''}.")
         return 0
     if args.logout:
@@ -891,7 +891,7 @@ def main(argv=None) -> int:
     upload = not args.download_only and (args.upload or bool(config.get('upload', False)))
     token = find_token(config) if upload else None
     session = SyncSession(game, repo, state, state_path, token, upload, config)
-    log(f"ForeverFlip Sync {addon_update.sync_brand(VERSION)}: {game}; {'sharing and downloads' if token else 'downloads only'}.")
+    log(f"Auction Codex Sync {addon_update.sync_brand(VERSION)}: {game}; {'sharing and downloads' if token else 'downloads only'}.")
     next_update = 0.0
     while True:
         failed = False

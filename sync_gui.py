@@ -1,10 +1,9 @@
 """Small desktop front end. Tk owns the UI; one worker owns each sync operation.
 
-The look follows the ForeverFlip Sync asset kit (sync/assets): a light blue window with soft waves,
-the app's icon and name, the overall status on the right, and one white rounded card of settings
-rows, each with its icon badge. The kit's PNGs (1x-4x, picked for the screen's scale) give the app
-icon, badges, waves, button backgrounds and switches; whatever is missing is drawn by hand on
-canvases instead. The hand-drawn widgets keep the ttk-style state()/instate() calls.
+The look is Auction Codex: a flat ink-black (Absolute Error) or bone-white (Porcelain) window, the
+wordmark and the overall status on the right, and one list of settings rows between hairlines. The
+widgets draw themselves on canvases in the palette (the old kit pictures in sync/assets are only used
+for the app icon). The hand-drawn widgets keep the ttk-style state()/instate() calls.
 """
 
 from __future__ import annotations
@@ -35,30 +34,89 @@ SOURCES = {'helper': '', 'gh': ' (GitHub CLI)', 'environment': ' (FF_GITHUB_TOKE
 # The kit's images; PyInstaller unpacks them under sys._MEIPASS/assets.
 ASSETS = pathlib.Path(getattr(sys, '_MEIPASS', pathlib.Path(__file__).resolve().parent))/'assets'
 
-# The window's colours, the same as the pictures in sync/assets.
-TOP = (245, 248, 255)  # window gradient, top
-BOTTOM = (234, 242, 255)  # window gradient, bottom
-WAVE = '#E4EDFE'
-WAVE2 = '#EDF3FF'
-CARD = '#FFFFFF'
-CARD_LINE = '#BDCEFA'
-SHADOW = '#E2EAF8'
-DIVIDER = '#D3DFF6'
-TEXT = '#07163D'
-NAVY = '#07163D'
-HINT = '#304879'
-MUTED = '#304879'
-FAINT = '#7B8BAA'
-ACCENT = '#0066FF'
-ACCENT_DARK = '#004CD5'
-TILE = '#DEEAFF'
-BUTTON = '#EBF2FF'
-BUTTON_HOVER = '#E2EDFF'
-BUTTON_LINE = '#ADC0E8'
-TRACK_OFF = '#BCCBE5'
+# The Auction Codex look: flat ink-black (Absolute Error) or bone-white (Porcelain) panels, hairlines in
+# place of cards, one blue accent. The theme follows Windows' app mode unless FF_SYNC_THEME says
+# "dark" or "light". The kit's rounded light-blue pictures (sync/assets) are no longer used: the
+# widgets draw themselves, so they fit either palette.
+PALETTES = {
+    'dark': dict(
+        TOP=(13, 13, 13), BOTTOM=(13, 13, 13), WAVE='#0D0D0D', WAVE2='#0D0D0D', CARD='#0D0D0D',
+        CARD_LINE='#2A2A2E', SHADOW='#0D0D0D', DIVIDER='#2A2A2E', TEXT='#E9E7DF', NAVY='#FFFFFF',
+        HINT='#9A9A94', MUTED='#9A9A94', FAINT='#6E6E6A', ACCENT='#5264FF', ACCENT_DARK='#2924EB',
+        TILE='#1A1A1D', BUTTON='#1A1A1D', BUTTON_HOVER='#26262B', BUTTON_LINE='#3A3A40', TRACK_OFF='#3A3A40',
+        DISABLED_FILL='#141416', DISABLED_LINE='#26262A', FIELD='#141416', FIELD_DISABLED='#101012',
+        PILL='#26262B', TRACK_ON_DISABLED='#2A3070', TRACK_OFF_DISABLED='#26262A', KNOB='#FFFFFF',
+        ON_ACCENT='#FFFFFF', OK='#4ADE80', WARN='#FFA040', ERROR='#FF4938'),
+    'light': dict(
+        TOP=(233, 231, 223), BOTTOM=(233, 231, 223), WAVE='#E9E7DF', WAVE2='#E9E7DF', CARD='#E9E7DF',
+        CARD_LINE='#C9C6BB', SHADOW='#E9E7DF', DIVIDER='#C9C6BB', TEXT='#24252B', NAVY='#0D0D0D',
+        HINT='#5E5E5A', MUTED='#5E5E5A', FAINT='#8A8A84', ACCENT='#2924EB', ACCENT_DARK='#1B17B8',
+        TILE='#DAD7CC', BUTTON='#F3F1EB', BUTTON_HOVER='#FFFFFF', BUTTON_LINE='#B8B5AA', TRACK_OFF='#B8B5AA',
+        DISABLED_FILL='#E2DFD6', DISABLED_LINE='#CFCCC2', FIELD='#F3F1EB', FIELD_DISABLED='#E2DFD6',
+        PILL='#DAD7CC', TRACK_ON_DISABLED='#9EA3F0', TRACK_OFF_DISABLED='#D3D0C6', KNOB='#FFFFFF',
+        ON_ACCENT='#FFFFFF', OK='#16A34A', WARN='#D97706', ERROR='#F34432'),
+}
+
+
+def system_theme():
+    choice = os.environ.get('FF_SYNC_THEME', '').lower()
+    if choice in PALETTES:
+        return choice
+    try:  # Windows: the app mode, 1 = light
+        import winreg
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER,
+                            r'Software\Microsoft\Windows\CurrentVersion\Themes\Personalize') as key:
+            return 'light' if winreg.QueryValueEx(key, 'AppsUseLightTheme')[0] else 'dark'
+    except (ImportError, OSError):
+        return 'dark'
+
+
+THEME = system_theme()
+_P = PALETTES[THEME]
+TOP = _P['TOP']
+BOTTOM = _P['BOTTOM']
+WAVE = _P['WAVE']
+WAVE2 = _P['WAVE2']
+CARD = _P['CARD']
+CARD_LINE = _P['CARD_LINE']
+SHADOW = _P['SHADOW']
+DIVIDER = _P['DIVIDER']
+TEXT = _P['TEXT']
+NAVY = _P['NAVY']
+HINT = _P['HINT']
+MUTED = _P['MUTED']
+FAINT = _P['FAINT']
+ACCENT = _P['ACCENT']
+ACCENT_DARK = _P['ACCENT_DARK']
+TILE = _P['TILE']
+BUTTON = _P['BUTTON']
+BUTTON_HOVER = _P['BUTTON_HOVER']
+BUTTON_LINE = _P['BUTTON_LINE']
+TRACK_OFF = _P['TRACK_OFF']
+DISABLED_FILL = _P['DISABLED_FILL']
+DISABLED_LINE = _P['DISABLED_LINE']
+FIELD = _P['FIELD']
+FIELD_DISABLED = _P['FIELD_DISABLED']
+PILL = _P['PILL']
+TRACK_ON_DISABLED = _P['TRACK_ON_DISABLED']
+TRACK_OFF_DISABLED = _P['TRACK_OFF_DISABLED']
+KNOB = _P['KNOB']
+ON_ACCENT = _P['ON_ACCENT']
+OK = _P['OK']
+WARN = _P['WARN']
+ERROR = _P['ERROR']
 DISCORD = 'https://discord.gg/6MqMFwWHwx'  # the addon's community
 SUBTITLE = 'Community prices and updates for WoW Forever'
-TONES = {'ok': '#16A34A', 'busy': ACCENT, 'warn': '#F08C1A', 'error': '#DC2626', 'idle': FAINT}
+BRAND = 'Auction Codex'
+TONES = {'ok': OK, 'busy': ACCENT, 'warn': WARN, 'error': ERROR, 'idle': FAINT}
+
+
+WORDMARK = 'AUCTION CODEX / SYNC'
+
+
+def spaced(text):
+    """Capitals with a hair of room between the letters, as in the concept's taglines."""
+    return '\u200a'.join(text)
 
 
 def hexcolor(rgb):
@@ -95,6 +153,8 @@ class Images:
         self.cache = {}
 
     def get(self, name, density=None):
+        if name != 'app-icon':
+            return None  # drawn by hand, in the palette
         key = (name, density or self.density)
         if key not in self.cache:
             path = self.folder/f'{key[1]:g}x'/f'{name}.png'
@@ -154,7 +214,7 @@ def fonts(root):
     families = set(tkfont.families(root))
     base = 'Segoe UI' if 'Segoe UI' in families else 'TkDefaultFont'
     return {
-        'title': (base, 16, 'bold'),
+        'title': (base, 17, 'bold'),
         'subtitle': (base, 9),
         'status': (base, 10),
         'label': (base, 9, 'bold'),
@@ -334,8 +394,10 @@ class Widget:
 class RoundButton(Widget, tk.Canvas):
     """A rounded button: light blue fill, blue outline; "accent" text is blue (Change)."""
 
-    def __init__(self, master, text, command, font, scale, accent=False, bg=CARD, width=None, images=None):
+    def __init__(self, master, text, command, font, scale, accent=False, bg=CARD, width=None, images=None,
+                 primary=False):
         self.text, self.command, self.font, self.accent, self.s = text, command, font, accent, scale
+        self.primary = primary
         self.images = images
         self.hover = self.pressed = False
         self.fixed = width
@@ -377,7 +439,8 @@ class RoundButton(Widget, tk.Canvas):
 
     def redraw(self):
         s = self.s
-        w = max(self.fixed or s(106), measure(self.font, self.text) + s(36))
+        shown = spaced(self.text.upper())
+        w = max(self.fixed or s(106), measure(self.font, shown) + s(36))
         state = 'disabled' if self.disabled else 'pressed' if self.pressed else 'hover' if self.hover else 'default'
         image = self.images.stretched(f'button-{state}', w) if self.images else None
         h = image.height() if image else s(32)
@@ -386,11 +449,16 @@ class RoundButton(Widget, tk.Canvas):
         if image:
             self.create_image(0, 0, image=image, anchor='nw')
         else:
-            fill = BUTTON_HOVER if self.hover and not self.disabled else BUTTON
-            line = BUTTON_LINE if not self.disabled else '#CFD8E9'
-            rounded(self, 1, 1, w - 1, h - 1, s(7), fill='#EEF2F9' if self.disabled else fill, outline=line, width=1)
-        colour = FAINT if self.disabled else ACCENT if self.accent else TEXT
-        self.create_text(w / 2, h / 2, text=self.text, font=self.font, fill=colour)
+            if self.disabled:
+                fill, line = DISABLED_FILL, DISABLED_LINE
+            elif self.primary:
+                fill = line = ACCENT_DARK if self.hover else ACCENT
+            else:
+                fill = BUTTON_HOVER if self.hover else BUTTON
+                line = ACCENT if self.hover else TEXT
+            rounded(self, 1, 1, w - 1, h - 1, s(1), fill=fill, outline=line, width=1)
+        colour = FAINT if self.disabled else ON_ACCENT if self.primary else ACCENT if self.accent else TEXT
+        self.create_text(w / 2, h / 2, text=shown, font=self.font, fill=colour)
         tk.Canvas.configure(self, cursor='arrow' if self.disabled else 'hand2')
 
 
@@ -405,7 +473,8 @@ class Switch(Widget, tk.Frame):
         self.W, self.H = (sample.width(), sample.height()) if sample else (scale(40), scale(21))
         self.canvas = tk.Canvas(self, width=self.W, height=self.H, bg=bg, highlightthickness=0, bd=0, cursor='hand2')
         self.canvas.pack(side='left')
-        self.label = tk.Label(self, text=text, bg=bg, fg=TEXT, font=font, cursor='hand2', padx=scale(10))
+        self.label = tk.Label(self, text=spaced(text.upper()), bg=bg, fg=TEXT, font=(font[0], 8, 'bold'),
+                              cursor='hand2', padx=scale(10))
         self.label.pack(side='left')
         for widget in (self.canvas, self.label):
             widget.bind('<ButtonPress-1>', self.press)
@@ -441,11 +510,11 @@ class Switch(Widget, tk.Frame):
         if image:
             c.create_image(0, 0, image=image, anchor='nw')
         else:
-            track = (('#9CBBED' if on else '#D9E1EF') if self.disabled else (ACCENT if on else TRACK_OFF))
+            track = ((TRACK_ON_DISABLED if on else TRACK_OFF_DISABLED) if self.disabled else (ACCENT if on else TRACK_OFF))
             rounded(c, 0, 0, w, h, h / 2, fill=track, outline=track)
             knob = h - self.s(5)
             x = w - knob - self.s(2.5) if on else self.s(2.5)
-            c.create_oval(x, self.s(2.5), x + knob, self.s(2.5) + knob, fill='#FFFFFF', outline='#FFFFFF')
+            c.create_oval(x, self.s(2.5), x + knob, self.s(2.5) + knob, fill=KNOB, outline=KNOB)
         self.label.configure(fg=FAINT if self.disabled else TEXT)
         cursor = 'arrow' if self.disabled else 'hand2'
         c.configure(cursor=cursor)
@@ -477,13 +546,13 @@ class Picker(Widget, tk.Canvas):
     def redraw(self):
         s, w, h = self.s, max(self.winfo_width(), self.s(200)), self.s(34)
         self.delete('all')
-        line = '#CFD8E9' if self.disabled else ACCENT if self.hover else BUTTON_LINE
-        rounded(self, 1, 1, w - 1, h - 1, s(8), fill='#F7FAFF' if not self.disabled else '#F1F4FA', outline=line)
+        line = DISABLED_LINE if self.disabled else ACCENT if self.hover else BUTTON_LINE
+        rounded(self, 1, 1, w - 1, h - 1, s(1), fill=FIELD if not self.disabled else FIELD_DISABLED, outline=line)
         icon(self, 'caret', w - s(18), h / 2, s(16), FAINT if self.disabled else ACCENT)
         right = w - s(34)
         if self.badge:
             bw = measure(self.detail_font, self.badge) + s(16)
-            rounded(self, right - bw, h / 2 - s(10), right, h / 2 + s(10), s(10), fill='#E6EEFF')
+            rounded(self, right - bw, h / 2 - s(10), right, h / 2 + s(10), s(10), fill=PILL)
             self.create_text(right - bw / 2, h / 2, text=self.badge, font=self.detail_font,
                              fill=FAINT if self.disabled else ACCENT)
             right -= bw + s(10)
@@ -499,11 +568,19 @@ class Picker(Widget, tk.Canvas):
 
 class LinkButton(Widget, tk.Label):
     def __init__(self, master, text, command, font, bg):
-        tk.Label.__init__(self, master, text=text, font=font, bg=bg, fg=ACCENT, cursor='hand2', bd=0)
+        tk.Label.__init__(self, master, text=spaced(text.upper()), font=(font[0], 8, 'bold'), bg=bg, fg=ACCENT,
+                          cursor='hand2', bd=0)
         self.command = command
         self.bind('<ButtonRelease-1>', lambda _: (not self.disabled and self.command and self.command()))
         self.bind('<Enter>', lambda _: self.configure(fg=ACCENT_DARK if not self.disabled else FAINT))
         self.bind('<Leave>', lambda _: self.redraw())
+
+    def configure(self, cnf=None, **kw):
+        if 'text' in kw:
+            kw['text'] = spaced(str(kw['text']).upper())
+        return tk.Label.configure(self, cnf, **kw)
+
+    config = configure
 
     def redraw(self):
         self.configure(fg=FAINT if self.disabled else ACCENT, cursor='arrow' if self.disabled else 'hand2')
@@ -514,8 +591,8 @@ class DiscordBanner(tk.Canvas):
     button. The whole strip is the link."""
 
     HEIGHT = 58
-    COLOUR, HOVER = '#5865F2', '#4752C4'
-    SOFT = '#E0E3FF'  # the second line on the colour
+    COLOUR, HOVER = ACCENT, ACCENT_DARK
+    SOFT = '#DADEFF'  # the second line on the colour
     TITLE = 'Join our Discord'
     TEXT_LINE = 'Questions, trading tips and bug reports'
 
@@ -537,8 +614,12 @@ class DiscordBanner(tk.Canvas):
         self.delete('all')
         if w <= 1:
             return
+        dark = THEME == 'dark'
         colour = self.HOVER if self.hover else self.COLOUR
-        rounded(self, 0, 0, w - 1, h - 1, s(11), fill=colour, outline=colour)
+        # Dark: an ink strip with a blue outline; porcelain: a solid blue strip.
+        plate = (TILE if self.hover else CARD) if dark else colour
+        rounded(self, 0, 0, w - 1, h - 1, s(1), fill=plate, outline=ACCENT, width=1)
+        head, sub_line = (TEXT, HINT) if dark else ('#FFFFFF', self.SOFT)
         # a speech bubble with three dots
         x, y = s(16), s(15)
 
@@ -548,15 +629,16 @@ class DiscordBanner(tk.Canvas):
                              outline='')
             for i in range(3):
                 cx, cy, r = x + s(9 + 7 * i), y + s(11.5), s(2.2)
-                c.create_oval(cx - r, cy - r, cx + r, cy + r, fill=colour, outline='')
+                c.create_oval(cx - r, cy - r, cx + r, cy + r, fill=plate, outline='')
         smooth.draw(self, (x, y, x + s(32), y + s(30)), bubble)
         tx = x + s(46)
-        self.create_text(tx, s(19), text=self.TITLE, font=f['join'], fill='#FFFFFF', anchor='w')
-        self.create_text(tx, s(39), text=self.TEXT_LINE, font=f['hint'], fill=self.SOFT, anchor='w')
+        self.create_text(tx, s(19), text=spaced(self.TITLE.upper()), font=f['join'], fill=head, anchor='w')
+        self.create_text(tx, s(39), text=spaced(self.TEXT_LINE.upper()), font=f['hint'], fill=sub_line, anchor='w')
         bw, bh = measure(f['join'], 'Join') + s(40), s(32)
         bx, by = w - bw - s(14), (h - bh) / 2
-        rounded(self, bx, by, bx + bw, by + bh, bh / 2, fill=self.SOFT if self.hover else '#FFFFFF')
-        self.create_text(bx + bw / 2, by + bh / 2, text='Join', font=f['join'], fill=colour)
+        button, ink = (colour, '#FFFFFF') if dark else (self.SOFT if self.hover else '#FFFFFF', ACCENT)
+        rounded(self, bx, by, bx + bw, by + bh, s(1), fill=button)
+        self.create_text(bx + bw / 2, by + bh / 2, text=spaced('JOIN'), font=f['join'], fill=ink)
 
 
 class ActivityBar(tk.Canvas):
@@ -671,7 +753,7 @@ class SyncWindow:
         f = self.f = fonts(root)
         img = self.img = Images(root, s)
 
-        root.title('ForeverFlip Sync')
+        root.title(f'{BRAND} Sync')
         root.configure(bg=hexcolor(BOTTOM))
         root.protocol('WM_DELETE_WINDOW', self.close)
         try:
@@ -694,9 +776,10 @@ class SyncWindow:
         # The card's content: a white frame inside the rounded card, one section after another.
         self.inner = tk.Frame(self.bg, bg=CARD)
         self.inner_item = self.bg.create_window(0, 0, anchor='nw', window=self.inner)
+        self.last_row = False
         self.inner.bind('<Configure>', lambda _: self.request_layout())
         self.row_count = 0
-        wrap = s(450)
+        wrap = s(330)
 
         # Game: one picker for every installation (each its own profile: market, state, addon backups).
         game = self.row('game', 'Game')
@@ -710,12 +793,12 @@ class SyncWindow:
         # Sharing: the GitHub account and the switch that needs it.
         sharing = self.row('share', 'Sharing')
         self.login_button = RoundButton(self.actions, 'Sign in with GitHub', self.sign_in_or_out, f['button'], s,
-                                        width=s(96), images=img)
+                                        width=s(150), images=img)
         self.login_button.pack(side='right')
         tk.Label(sharing, textvariable=self.account_text, font=f['body'], bg=CARD, fg=TEXT, anchor='w').pack(anchor='w')
         self.code_box = tk.Frame(sharing, bg=TILE, padx=s(14), pady=s(8))
         tk.Label(self.code_box, textvariable=self.code_text, font=f['code'], bg=TILE, fg=ACCENT).pack(anchor='w')
-        tk.Label(self.code_box, text='Copied. Paste it on the page that opened and approve ForeverFlip Sync.',
+        tk.Label(self.code_box, text='Copied. Paste it on the page that opened and approve Auction Codex Sync.',
                  font=f['hint'], bg=TILE, fg=HINT, justify='left', wraplength=wrap - s(28)).pack(anchor='w')
         self.share_button = Switch(sharing, 'Share my full scans', self.share, self.options_changed, f['switch'], s,
                                    images=img)
@@ -725,7 +808,7 @@ class SyncWindow:
         # Updater: the addon and this app, side by side, and how they are kept current.
         updater = self.row('update', 'Updater')
         self.update_button = RoundButton(self.actions, 'Check now', self.update_pressed, f['button'], s,
-                                         width=s(96), images=img)
+                                         width=s(110), images=img, primary=True)
         self.update_button.pack(side='right')
         self.update_button.state(['disabled'])
         versions = tk.Frame(updater, bg=CARD)
@@ -749,7 +832,7 @@ class SyncWindow:
         # Prices: the community exchange.
         prices = self.row('database', 'Prices', last=True)
         self.sync_button = RoundButton(self.actions, 'Sync now', lambda: self.start_sync(force=True), f['button'], s,
-                                       width=s(96), images=img)
+                                       width=s(110), images=img, primary=True)
         self.sync_button.pack(side='right')
         self.sync_button.state(['disabled'])
         tk.Label(prices, textvariable=self.last_sync, font=f['body'], bg=CARD, fg=TEXT, anchor='w').pack(anchor='w')
@@ -784,10 +867,7 @@ class SyncWindow:
         # Footer: the in-game step, and the activity log behind a link.
         self.foot = tk.Frame(self.bg, bg=hexcolor(BOTTOM))
         self.foot_item = self.bg.create_window(0, 0, anchor='nw', window=self.foot)
-        info = self.picture(self.foot, 'info', s(22), hexcolor(BOTTOM),
-                            lambda c, n: icon(c, 'info', n / 2, n / 2, n, ACCENT, hexcolor(BOTTOM)))
-        info.pack(side='left', padx=(0, s(6)))
-        tk.Label(self.foot, text='/reload in game to read new prices', font=f['foot'],
+        tk.Label(self.foot, text=spaced('/ RELOAD IN GAME TO READ NEW PRICES'), font=(f['foot'][0], 7),
                  bg=hexcolor(BOTTOM), fg=HINT).pack(side='left')
         self.chevron = self.picture(self.foot, 'chevron-right', s(16), hexcolor(BOTTOM),
                                     lambda c, n: icon(c, 'chevron', n / 2, n / 2, n, ACCENT, hexcolor(BOTTOM)),
@@ -821,27 +901,29 @@ class SyncWindow:
 
     # --- Drawing ----------------------------------------------------------------------------------
 
+    LABEL_WIDTH = 96
+
     def row(self, glyph, title, last=False):
-        """A section: icon tile, title and the action button on one line (self.actions), the content
-        frame (returned) under the title, across the full width."""
+        """A section as in the concept: the name in capitals in a column at the left, a hairline, the
+        content in the middle (returned) and the action button (self.actions) at the right; a
+        hairline across the window above the section."""
         s, f = self.s, self.f
         self.row_count += 1
-        # 'update' has no badge in the kit: drawn, so the tile matches its meaning.
-        badge = {'game': 'badge-game', 'share': 'badge-sharing', 'database': 'badge-prices'}.get(glyph, '')
+        tk.Frame(self.inner, bg=DIVIDER, height=1).pack(fill='x', padx=(s(20), s(20)))
         section = tk.Frame(self.inner, bg=CARD)
-        section.pack(fill='x', padx=(s(14), s(14)), pady=(s(10), s(10)))
-        section.columnconfigure(1, weight=1)
-        tile = self.picture(section, badge, s(32), CARD, lambda c, n: (
-            rounded(c, 0, 0, n, n, s(8), fill=TILE, outline=TILE), icon(c, glyph, n / 2, n / 2, s(22), ACCENT, TILE)))
-        tile.grid(row=0, column=0, sticky='w', padx=(0, s(12)))
-        tk.Label(section, text=title.upper(), font=f['label'], bg=CARD, fg=NAVY, anchor='w').grid(
-            row=0, column=1, sticky='w')
-        self.actions = tk.Frame(section, bg=CARD)
-        self.actions.grid(row=0, column=2, sticky='e')
+        section.pack(fill='x', padx=(s(20), s(20)), pady=(s(14), s(14)))
+        section.columnconfigure(2, weight=1)
+        name = tk.Label(section, text=spaced(title.upper()), font=f['label'], bg=CARD, fg=NAVY, anchor='nw',
+                        width=0)
+        name.grid(row=0, column=0, sticky='nw', ipadx=0)
+        section.grid_columnconfigure(0, minsize=s(self.LABEL_WIDTH))
+        tk.Frame(section, bg=DIVIDER, width=1).grid(row=0, column=1, sticky='ns', padx=(0, s(16)))
         content = tk.Frame(section, bg=CARD)
-        content.grid(row=1, column=1, columnspan=2, sticky='ew', pady=(s(4), 0))
-        if not last:
-            tk.Frame(self.inner, bg=DIVIDER, height=1).pack(fill='x', padx=(s(14), s(14)))
+        content.grid(row=0, column=2, sticky='ew')
+        self.actions = tk.Frame(section, bg=CARD)
+        self.actions.grid(row=0, column=3, sticky='ne', padx=(s(12), 0))
+        if last:
+            self.last_row = True
         return content
 
     def hint(self, parent, variable, wrap, before=None):
@@ -891,13 +973,13 @@ class SyncWindow:
         c.tag_lower('backdrop')
 
     # The header: the kit's 48 px app icon, the title 14 px to its right.
-    HEADER_X, HEADER_Y, HEADER_ICON, HEADER_GAP = 22, 16, 48, 14
+    HEADER_X, HEADER_Y, HEADER_ICON, HEADER_GAP = 24, 18, 0, 0
 
     def title_end(self):
         s, f = self.s, self.f
         return s(self.HEADER_X + self.HEADER_ICON + self.HEADER_GAP) + max(
-            measure(f['title'], 'ForeverFlip Sync'),
-            measure(f['subtitle'], SUBTITLE))
+            measure(f['title'], WORDMARK),
+            measure((f['subtitle'][0], 7), spaced(SUBTITLE.upper())))
 
     def draw_header(self, w):
         c, s, f = self.bg, self.s, self.f
@@ -905,15 +987,20 @@ class SyncWindow:
         x, y = s(self.HEADER_X), s(self.HEADER_Y)
         size = s(self.HEADER_ICON)
         tx = x + size + s(self.HEADER_GAP)
-        logo = self.img.get('app-icon')
-        if logo:
-            c.create_image(x + size / 2, y + size / 2, image=logo, anchor='center', tags='header')
-        else:
-            self.draw_app_icon(x, y, size)
-        c.create_text(tx, y + s(1), text='ForeverFlip Sync', font=f['title'], fill=NAVY, anchor='nw', tags='header')
-        c.create_text(tx, y + s(29), text=SUBTITLE, font=f['subtitle'],
+        self.draw_wordmark(tx, y + s(1))
+        c.create_text(tx, y + s(32), text=spaced(SUBTITLE.upper()), font=(f['subtitle'][0], 7),
                       fill=MUTED, anchor='nw', tags='header')
         self.draw_status()
+
+    def draw_wordmark(self, x, y):
+        """AUCTION in the text colour, CODEX in the accent, / SYNC small after them."""
+        c, s, f = self.bg, self.s, self.f
+        first = 'AUCTION '
+        c.create_text(x, y, text=first, font=f['title'], fill=NAVY, anchor='nw', tags='header')
+        x2 = x + measure(f['title'], first)
+        c.create_text(x2, y, text='CODEX', font=f['title'], fill=ACCENT, anchor='nw', tags='header')
+        x3 = x2 + measure(f['title'], 'CODEX ')
+        c.create_text(x3, y + s(5), text='/ SYNC', font=f['subtitle'], fill=MUTED, anchor='nw', tags='header')
 
     def draw_app_icon(self, x, y, size):
         """The app icon drawn by hand, for when the kit's image is missing."""
@@ -992,15 +1079,15 @@ class SyncWindow:
         margin = s(18)
         need = self.inner.winfo_reqwidth() + 2 * margin + s(12)
         w = max(c.winfo_width(), need)
-        card_top = s(82)
+        card_top = s(76)
         card_w = w - 2 * margin
         inner_pad = s(2)
         inner_h = self.inner.winfo_reqheight()
         card_h = inner_h + 2 * inner_pad
         c.delete('card')
-        rounded(c, margin + 1, card_top + s(3), margin + card_w + 1, card_top + card_h + s(4), s(11), fill=SHADOW,
+        rounded(c, margin + 1, card_top + s(3), margin + card_w + 1, card_top + card_h + s(4), s(1), fill=SHADOW,
                 outline=SHADOW, tags='card')
-        rounded(c, margin, card_top, margin + card_w, card_top + card_h, s(11), fill=CARD, outline=CARD_LINE,
+        rounded(c, margin, card_top, margin + card_w, card_top + card_h, s(1), fill=CARD, outline=CARD,
                 tags='card')
         c.coords(self.inner_item, margin + inner_pad, card_top + inner_pad)
         c.itemconfigure(self.inner_item, width=card_w - 2 * inner_pad)
@@ -1142,7 +1229,7 @@ class SyncWindow:
     def show_addon(self, status):
         if self.core.apply_beta_choice(self.config, status):  # a beta build is installed: offer betas
             self.beta.set(True)
-            self.core.log('The installed ForeverFlip is a beta, so the beta channel is on. Switch '
+            self.core.log('The installed Auction Codex is a beta, so the beta channel is on. Switch '
                           '"Beta versions" off to stay on stable releases.')
             try:
                 self.core.save_json(self.folder/'config.json', self.config)
@@ -1454,14 +1541,14 @@ class SyncWindow:
         try:
             if self.autostart_on.get():
                 autostart.enable()
-                self.core.log('ForeverFlip Sync starts with Windows, hidden in the tray.')
+                self.core.log('Auction Codex Sync starts with Windows, hidden in the tray.')
                 if not self.tray_on.get() and tray.available():
                     # started in the tray, closing the window must keep it there
                     self.tray_on.set(True)
                     self.tray_changed()
             else:
                 autostart.disable()
-                self.core.log('ForeverFlip Sync no longer starts with Windows.')
+                self.core.log('Auction Codex Sync no longer starts with Windows.')
         except OSError as error:
             self.status.set(f'Could not change starting with Windows: {error}')
             self.tone('error')
@@ -1536,7 +1623,7 @@ class SyncWindow:
                     session.retry_at = 0
                 session.refresh_credentials(self.config, force=force)
                 if not self.core.saved_variable_files(game):
-                    self.core.log('No saved ForeverFlip scan yet. Make a full scan in game, then /reload.')
+                    self.core.log('No saved Auction Codex scan yet. Make a full scan in game, then /reload.')
                 try:
                     count = session.sync(force=force)
                 finally:
@@ -1617,7 +1704,7 @@ class SyncWindow:
                 self.helper_running, self.helper_release = False, None
                 self.helper_link.pack_forget()
                 self.helper_text.set(f'{addon_update.sync_brand(value["version"])} downloaded — restart the app to use it')
-                self.core.log(f'ForeverFlip Sync {addon_update.sync_brand(value["version"])} was downloaded and matches its published SHA-256. '
+                self.core.log(f'Auction Codex Sync {addon_update.sync_brand(value["version"])} was downloaded and matches its published SHA-256. '
                               'It runs from the next start; your settings stay as they are.')
             elif kind == 'helper_error':
                 self.helper_running = False
@@ -1628,7 +1715,7 @@ class SyncWindow:
                 else:
                     self.helper_text.set('')
                 if value != 'cancelled':
-                    self.core.log(f'ForeverFlip Sync update: {value}.')
+                    self.core.log(f'Auction Codex Sync update: {value}.')
             elif kind == 'addon_error':
                 self.updating = False
                 self.addon_text.set('Could not check for updates')
@@ -1703,7 +1790,7 @@ class SyncWindow:
         # With "Keep running in the tray" the window only hides: syncing and sharing go on.
         if self.tray_on.get() and tray.available() and not self.quitting:
             # Hide only with the icon there: a hidden window without an icon could not come back.
-            if self.tray.show('ForeverFlip Sync keeps syncing here. Right-click the icon to open it or quit.') \
+            if self.tray.show('Auction Codex Sync keeps syncing here. Right-click the icon to open it or quit.') \
                     is not False:
                 self.root.withdraw()
                 self.core.log('The window is closed: syncing goes on in the tray (right-click its icon to quit).')

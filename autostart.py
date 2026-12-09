@@ -1,4 +1,4 @@
-"""Starting ForeverFlip Sync with Windows: a value in the user's own Run key (HKCU, no admin rights),
+"""Starting Auction Codex Sync with Windows: a value in the user's own Run key (HKCU, no admin rights),
 which starts the helper hidden in the tray. The key itself is the setting: what Windows will run is
 what the switch shows, also after the entry was removed in Task Manager's Startup tab."""
 

@@ -1,4 +1,4 @@
-"""Updates ForeverFlip Sync itself from the GitHub releases (ForeverFlipSync.exe beside the addon zip).
+"""Updates Auction Codex Sync itself from the GitHub releases (ForeverFlipSync.exe beside the addon zip).
 
 Every release carries the helper built from the same tag, and GitHub publishes the SHA-256 of each
 file. The running build's own version is found by its SHA-256 among the releases: the version
