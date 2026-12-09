@@ -918,7 +918,7 @@ class SyncWindow:
     def draw_app_icon(self, x, y, size):
         """The app icon drawn by hand, for when the kit's image is missing."""
         c = self.bg
-        r = size * 0.22
+        r = round(size * 0.22)
         rounded(c, x, y, x + size, y + size, r, fill='#2675F1', tags='header')
         for i in range(size - 2 * r):  # the gradient between the rounded ends
             colour = hexcolor(blend((58, 140, 255), (26, 98, 222), i / max(1, size - 2 * r)))
@@ -1518,26 +1518,29 @@ class SyncWindow:
 
         def work():
             try:
-                if self.session is None:
+                # Held here: signing in or out while this runs replaces self.session.
+                session = self.session
+                if session is None:
                     state_path = self.state_file(game)
                     state = self.core.load_json(state_path, {})
                     if not isinstance(state, dict):
                         state = {}
-                    self.session = self.core.SyncSession(game, self.args.repo or self.config.get('repo') or self.core.DEFAULT_REPO,
-                                                         state, state_path, None, share, self.config)
-                if self.session.upload != share:
+                    session = self.session = self.core.SyncSession(
+                        game, self.args.repo or self.config.get('repo') or self.core.DEFAULT_REPO,
+                        state, state_path, None, share, self.config)
+                if session.upload != share:
                     # Account discovery and the sharing switch can finish during an earlier download.
                     # Reconsider unchanged saves when the effective sharing mode changes.
-                    self.session.upload = share
-                    self.session.last_seen = {}
-                    self.session.retry_at = 0
-                self.session.refresh_credentials(self.config, force=force)
+                    session.upload = share
+                    session.last_seen = {}
+                    session.retry_at = 0
+                session.refresh_credentials(self.config, force=force)
                 if not self.core.saved_variable_files(game):
                     self.core.log('No saved ForeverFlip scan yet. Make a full scan in game, then /reload.')
                 try:
-                    count = self.session.sync(force=force)
+                    count = session.sync(force=force)
                 finally:
-                    self.events.put(('community', self.core.community_status(self.session.state)))
+                    self.events.put(('community', self.core.community_status(session.state)))
                 self.events.put(('synced', count))
             except Exception as error:
                 self.events.put(('error', str(error)))

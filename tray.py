@@ -2,7 +2,7 @@
 keeps syncing and sharing scans in the background.
 
 pystray runs the icon on a thread of its own. Its menu never touches Tk: each choice is handed to
-`send` ("open", "sync" or "quit"), which the window reads from its event queue. Without pystray or
+`send` ("open", "sync", "discord" or "quit"), which the window reads from its event queue. Without pystray or
 Pillow (a run from the sources without them) `available()` is False and the window closes as before.
 """
 

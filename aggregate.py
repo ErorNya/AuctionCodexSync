@@ -58,6 +58,7 @@ import binascii
 import calendar
 import gzip
 import hashlib
+import io
 import json
 import os
 import pathlib
@@ -79,6 +80,7 @@ GIST_RAW = "https://gist.githubusercontent.com/"
 TITLE = "Scan upload:"
 KEEP = 12  # summaries kept per auction house
 MAX_BYTES = 40 * 1024 * 1024  # base64 text of one upload
+MAX_UNPACKED = 200 * 1024 * 1024  # the scan inside it
 PEER_WINDOW = 3 * 3600  # a confirming scan is at most this far apart
 MIN_OVERLAP = 0.5  # share of auctions a confirming scan must have in common
 PRICE_AGREES = 0.25  # usual prices within 25% agree
@@ -354,6 +356,16 @@ def limits(entries: list[dict], uploader: str, scan: ffscan.RawScan, digest: str
     return None
 
 
+def unpack(packed: bytes) -> bytes:
+    """The uploaded gzip, read no further than MAX_UNPACKED: a small upload can unpack into gigabytes,
+    and running out of memory would leave the issue open for every later run."""
+    with gzip.GzipFile(fileobj=io.BytesIO(packed)) as stream:
+        data = stream.read(MAX_UNPACKED + 1)
+    if len(data) > MAX_UNPACKED:
+        raise ValueError("the scan unpacks to more than is accepted")
+    return data
+
+
 def accept_upload(hub: Hub, issue: dict, entries: list[dict], uploaders: dict, now: float) -> tuple[dict, ffscan.RawScan]:
     """Checks one upload issue and archives the scan; raises ValueError with the reason to refuse."""
     author = issue["user"]["login"]
@@ -368,7 +380,7 @@ def accept_upload(hub: Hub, issue: dict, entries: list[dict], uploaders: dict, n
     if digest != fields["sha256"]:
         raise ValueError("the gist does not match the SHA-256 in the issue (it was changed)")
     try:
-        scan = ffscan.decode_raw(gzip.decompress(packed).decode("utf-8"))
+        scan = ffscan.decode_raw(unpack(packed).decode("utf-8"))
     except (OSError, EOFError, UnicodeDecodeError, zlib.error) as exc:
         raise ValueError("the file is not a gzip-compressed scan") from exc
     space = client_market(fields)
