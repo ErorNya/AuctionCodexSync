@@ -1,9 +1,9 @@
-"""Formats shared by the ForeverFlip Sync helper and the community data aggregator.
+"""Formats shared by the Auction Codex Sync helper and the community data aggregator.
 
 * SavedVariables: a reader for the Lua tables World of Warcraft writes (`lua_assignments`).
 * Raw scans (FFR1): a full scan as the addon read it, one line per auction, in scan order.
 * Summaries (FF1): per item the usual price, cheapest unit price and units listed, the same text the
-  addon uses for sharing in game (`ForeverFlip/Modules/Share.lua`).
+  addon uses for sharing in game (`AuctionCodex/Modules/Share.lua`).
 
 Only the Python standard library is used.
 """
@@ -271,10 +271,10 @@ def parse_rows(text: str) -> list:
 
 
 def scans_from_saved_variables(text: str, skip=None, parse: bool = True) -> list[RawScan]:
-    """Raw scans the addon kept in ForeverFlipRaw (newest first). Scans named in `skip`
+    """Raw scans the addon kept in AuctionCodexRaw (newest first). Scans named in `skip`
     ("scope@time", already shared) come without their rows parsed; with `parse` off none are, and
     the caller parses each (parse_rows of its text) when it gets to it."""
-    data = lua_assignment(text, "ForeverFlipRaw")
+    data = lua_assignment(text, "AuctionCodexRaw")
     if not isinstance(data, dict):
         return []
     scans = data.get("scans") or []
@@ -364,7 +364,7 @@ def check(scan: RawScan, now: float) -> str | None:
     if not MIN_ROWS <= len(scan.rows) <= MAX_ROWS:
         return "implausible number of auctions"
     if scan.seal is None:
-        return "the scan has no seal (it was made by a ForeverFlip version before 1.1.0)"
+        return "the scan has no seal (it was made by an Auction Codex version before 1.1.0)"
     if compute_seal(scan) != scan.seal:
         return "the seal does not match: the scan was changed after the game read it"
     # Retail lists a commodity once per price with all its units (19000 herbs in one row);
@@ -393,7 +393,7 @@ def decode_raw(text: str) -> RawScan:
     header, _, body = text.partition("\n")
     parts = header.split("|")
     if len(parts) < 7 or parts[0] != RAW_FORMAT:
-        raise ValueError("not a ForeverFlip raw scan")
+        raise ValueError("not an Auction Codex raw scan")
     scan = RawScan(scope=parts[1], at=int(parts[2]), realm=parts[3], faction=parts[4], addon=parts[5])
     scan.seal = int(parts[7]) if len(parts) > 7 and parts[7].isdigit() else None
     scan.rows = parse_rows(body) if int(parts[6]) > 0 else []
@@ -496,14 +496,14 @@ def lua_string(text: str) -> str:
 
 def lua_data_file(summaries: list[str], generated: int, uploaded: list[str] | None = None,
                   status: dict | None = None, latest: dict | None = None) -> str:
-    """Data.lua of the ForeverFlip_Shared addon. `uploaded`: the scans ("scope@time") this helper
+    """Data.lua of the AuctionCodex_Shared addon. `uploaded`: the scans ("scope@time") this helper
     uploaded, so the addon stops keeping them (Raw.lua). `status`: {scope: {checked_at, published_at,
     uploaders, reason}} from the data repository's status.json, so the addon can say when the community
     data was published, how many players' scans it rests on and why there is no community price. `latest`: {version, beta, page}, the newest
-    ForeverFlip release of the player's channel, so the addon can say an update is out (it has no
+    Auction Codex release of the player's channel, so the addon can say an update is out (it has no
     internet of its own)."""
-    lines = ["-- Written by the ForeverFlip Sync helper. Do not edit: it is replaced on every update.",
-             "ForeverFlipShared = {", f"    generated = {int(generated)},", "    uploaded = {"]
+    lines = ["-- Written by the Auction Codex Sync helper. Do not edit: it is replaced on every update.",
+             "AuctionCodexShared = {", f"    generated = {int(generated)},", "    uploaded = {"]
     for ident in uploaded or []:
         lines.append(f"        [{lua_string(ident)}] = true,")
     if status:
@@ -535,8 +535,8 @@ def lua_data_file(summaries: list[str], generated: int, uploaded: list[str] | No
 SHARED_TOC = """## Interface: 16001, 120105
 ## Title: Auction Codex Shared Data
 ## Notes: Auction prices shared by the Auction Codex community. Written by the Auction Codex Sync helper.
-## Author: ForeverFlip contributors
-## Group: ForeverFlip
+## Author: Auction Codex contributors
+## Group: AuctionCodex
 ## Category-enUS: Auctions
 ## Category-deDE: Auktionen
 ## Category-esES: Subastas
@@ -548,7 +548,7 @@ SHARED_TOC = """## Interface: 16001, 120105
 ## Category-ruRU: Лоты
 ## Category-zhCN: 拍卖
 ## Category-zhTW: 拍賣
-## IconTexture: Interface\\AddOns\\ForeverFlip\\Media\\Logo
+## IconTexture: Interface\\AddOns\\AuctionCodex\\Media\\Logo
 
 Data.lua
 """

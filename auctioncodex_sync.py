@@ -8,19 +8,19 @@ The game gives addons no network access, so this small program runs next to the 
    checksum the addon computed while reading it) does not match because it was changed. A good scan
    goes, unchanged, into a secret gist of your GitHub account, and an issue in the community data
    repository points to it; the repository checks it again, archives it and closes the issue. The
-   gist is deleted afterwards. Any GitHub account can upload, signed in through the ForeverFlip
+   gist is deleted afterwards. Any GitHub account can upload, signed in through the Auction Codex
    Sync GitHub App (permissions: the player's gists, issues of the data repository).
    Sharing needs a GitHub sign-in: the window's "Sign in with GitHub" button (or --login).
 2. Download. The community summaries of your realms are downloaded and written into the
-   ForeverFlip_Shared addon, which Auction Codex reads at the next /reload or login. No account needed.
+   AuctionCodex_Shared addon, which Auction Codex reads at the next /reload or login. No account needed.
 3. Addon updates. New Auction Codex releases are installed (or only announced) from GitHub; beta
    testers also get the pre-releases. See addon_update.py.
 
 Usage:
-    python foreverflip_sync.py                 # desktop window on Windows
-    python foreverflip_sync.py --once          # one sync, then exit
-    python foreverflip_sync.py --download-only # never upload
-    python foreverflip_sync.py --console --upload # share scans from the command line
+    python auctioncodex_sync.py                 # desktop window on Windows
+    python auctioncodex_sync.py --once          # one sync, then exit
+    python auctioncodex_sync.py --download-only # never upload
+    python auctioncodex_sync.py --console --upload # share scans from the command line
 
 Signing in: the window's "Sign in with GitHub" button, or --login in a console (GitHub's device flow:
 enter the code shown at github.com/login/device). The token is kept encrypted for this Windows user.
@@ -57,8 +57,9 @@ import self_update  # noqa: E402
 
 # The release this helper ships with; `devflow.py release` writes it with the addon's version.
 VERSION = "3.5.0-beta.1"
-DEFAULT_REPO = "ErorNya/ForeverFlip-Data"
-ADDON_REPO = "ErorNya/ForeverFlip"
+OLD_NAME = "ForeverFlip"  # the addon's name before Auction Codex
+DEFAULT_REPO = "ErorNya/AuctionCodex-Data"
+ADDON_REPO = "ErorNya/AuctionCodex"
 UPDATE_EVERY = 6 * 3600  # how often new addon releases are looked for
 API = "https://api.github.com"
 RAW_URL = "https://raw.githubusercontent.com/{repo}/main/shared/{file}"
@@ -77,10 +78,26 @@ def log(message: str) -> None:
 # --- Configuration -------------------------------------------------------------------------------
 
 def config_dir() -> pathlib.Path:
-    base = os.environ.get("APPDATA") or str(pathlib.Path.home() / ".config")
-    path = pathlib.Path(base) / "ForeverFlipSync"
+    base = pathlib.Path(os.environ.get("APPDATA") or str(pathlib.Path.home() / ".config"))
+    path = base / "AuctionCodexSync"
+    old = base / f"{OLD_NAME}Sync"  # the helper's folder before the rename: taken over once
+    if not path.exists() and old.is_dir():
+        try:
+            old.rename(path)
+        except OSError:
+            pass
     path.mkdir(parents=True, exist_ok=True)
     return path
+
+
+def remove_old_shared(addons: pathlib.Path) -> None:
+    """Removes the data addon this helper wrote under the old name (ForeverFlip_Shared), only when
+    it holds nothing but what the helper wrote there."""
+    old = addons / f"{OLD_NAME}_Shared"
+    if not old.is_dir():
+        return
+    if {p.name for p in old.iterdir()} <= {f"{OLD_NAME}_Shared.toc", "Data.lua", "Data.lua.tmp"}:
+        shutil.rmtree(old, ignore_errors=True)
 
 
 def load_json(path: pathlib.Path, default):
@@ -101,7 +118,11 @@ def find_game(given: str | None) -> pathlib.Path:
 
 
 def saved_variable_files(game: pathlib.Path) -> list[pathlib.Path]:
-    return sorted((game / "WTF" / "Account").glob("*/SavedVariables/ForeverFlip.lua"))
+    """The addon's saved files, and the ForeverFlip.lua of accounts where the addon has not yet
+    taken over the data it kept under its old name (it does at the first login)."""
+    accounts = game / "WTF" / "Account"
+    return sorted(accounts.glob("*/SavedVariables/AuctionCodex.lua")) + sorted(
+        accounts.glob(f"*/SavedVariables/{OLD_NAME}.lua"))
 
 
 def find_token(config: dict) -> str | None:
@@ -132,10 +153,10 @@ def token_source(config: dict) -> tuple[str | None, str | None]:
 def console_login(config: dict) -> int:
     """Signs in from a console: shows the code, waits for the approval, keeps the token."""
     try:
-        device = github_login.start(github_login.client_id(config), f"ForeverFlipSync/{VERSION}")
+        device = github_login.start(github_login.client_id(config), f"AuctionCodexSync/{VERSION}")
         log(f"Open {device['verification_uri']} and enter the code {device['user_code']}.")
         token = github_login.wait_for_token(github_login.client_id(config), device,
-                                            agent=f"ForeverFlipSync/{VERSION}")
+                                            agent=f"AuctionCodexSync/{VERSION}")
         github_login.save_token(config_dir(), token)
         log(f"Signed in to GitHub as {github_login.whoami(token)}. Scans can be shared now.")
         return 0
@@ -154,7 +175,7 @@ class GitHub:
         data = json.dumps(value).encode() if value is not None else None
         req = urllib.request.Request(API + path, data=data, method=method)
         req.add_header("Accept", "application/vnd.github+json")
-        req.add_header("User-Agent", f"ForeverFlipSync/{VERSION}")
+        req.add_header("User-Agent", f"AuctionCodexSync/{VERSION}")
         req.add_header("X-GitHub-Api-Version", "2022-11-28")
         if self.token:
             req.add_header("Authorization", f"Bearer {self.token}")
@@ -231,7 +252,7 @@ def community_market(game: pathlib.Path | None) -> bool:
 
 def issue_body(scan: ffscan.RawScan, digest: str, gist_id: str, client: str = "") -> str:
     when = time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(scan.at))
-    return (f"A full auction house scan shared by ForeverFlip Sync. It is checked, archived and this issue is "
+    return (f"A full auction house scan shared by Auction Codex Sync. It is checked, archived and this issue is "
             f"closed automatically.\n\n"
             f"Taken {when}, {len(scan.rows)} auctions.\n\n"
             f"```\nscope: {scan.scope}\ntime: {scan.at}\nauctions: {len(scan.rows)}\nseal: {scan.seal}\n"
@@ -240,14 +261,16 @@ def issue_body(scan: ffscan.RawScan, digest: str, gist_id: str, client: str = ""
 
 
 def raw_section(path: pathlib.Path) -> str:
-    """The part of a saved file from the line `ForeverFlipRaw = ` on, or "" without it. Only that part
+    """The part of a saved file from the line `AuctionCodexRaw = ` on, or "" without it. Only that part
     is decoded and read: the price history before it is most of the file (35 of 42 MB)."""
     data = path.read_bytes()
-    if not data.startswith(b"ForeverFlipRaw"):
-        k = data.find(b"\nForeverFlipRaw")
+    name = b"ForeverFlipRaw" if path.name == f"{OLD_NAME}.lua" else b"AuctionCodexRaw"
+    if not data.startswith(name):
+        k = data.find(b"\n" + name)
         if k < 0:
             return ""
         data = data[k + 1:]
+    data = b"AuctionCodexRaw" + data[len(name):]  # read under the one name the parser knows
     # line ends as read_text gave them: Windows ones become \n
     return data.decode("utf-8", errors="replace").replace("\r\n", "\n").replace("\r", "\n")
 
@@ -304,7 +327,7 @@ def upload_new_scans(game: pathlib.Path, hub: GitHub, state: dict, paths=None, c
     for scan, ident, when in shareable_scans(game, state, paths):
         packed, parts = package(scan)
         digest = hashlib.sha256(packed).hexdigest()
-        gist = hub.create_gist(f"ForeverFlip scan of {scan.scope}, {when}", parts)
+        gist = hub.create_gist(f"Auction Codex scan of {scan.scope}, {when}", parts)
         try:
             issue = hub.create_issue(f"Scan upload: {scan.scope} {scan.at}", issue_body(scan, digest, gist["id"], client))
         except (urllib.error.URLError, OSError):
@@ -425,7 +448,7 @@ def market_path(market: str, file: str) -> str:
 def fetch_shared(repo: str, path: str) -> str | None:
     """A file under shared/ of the data repository, or None when it has none."""
     url = RAW_URL.format(repo=repo, file=path)
-    req = urllib.request.Request(url, headers={"User-Agent": f"ForeverFlipSync/{VERSION}"})
+    req = urllib.request.Request(url, headers={"User-Agent": f"AuctionCodexSync/{VERSION}"})
     try:
         with urllib.request.urlopen(req, timeout=60) as resp:
             return resp.read().decode("utf-8")
@@ -447,7 +470,7 @@ def fetch_status(repo: str, market: str = "") -> dict | None:
 
 def download_shared(game: pathlib.Path, repo: str, uploaded: list[str] | None = None,
                     report: dict | None = None) -> int:
-    """Writes the community summaries of the player's auction houses into ForeverFlip_Shared.
+    """Writes the community summaries of the player's auction houses into AuctionCodex_Shared.
     `report` receives {scope: {scans, own, latest}}: own counts the player's own shared scans,
     which the addon skips (they are in its history already). With the data repository's status.json
     it also gets published_at (when the repository last published a scan of it), checked_at and,
@@ -498,9 +521,11 @@ def download_shared(game: pathlib.Path, repo: str, uploaded: list[str] | None = 
                     pass
             own = sum(1 for at in times if f"{scope}@{at}" in mine)
             report[scope] = {"scans": len(lines), "own": own, "latest": max(times) if times else None, **extra}
-    folder = game / "Interface" / "AddOns" / "ForeverFlip_Shared"
+    addons = game / "Interface" / "AddOns"
+    folder = addons / "AuctionCodex_Shared"
     folder.mkdir(parents=True, exist_ok=True)
-    (folder / "ForeverFlip_Shared.toc").write_text(ffscan.SHARED_TOC, encoding="utf-8")
+    remove_old_shared(addons)
+    (folder / "AuctionCodex_Shared.toc").write_text(ffscan.SHARED_TOC, encoding="utf-8")
     tmp = folder / "Data.lua.tmp"
     tmp.write_text(ffscan.lua_data_file(texts, time.time(), uploaded, for_addon or None, LATEST.get(str(game))),
                    encoding="utf-8")
@@ -527,7 +552,7 @@ def check_addon(game: pathlib.Path, config: dict) -> dict:
     beta, beta_auto (the beta was chosen from the installed build, not by the player)}."""
     installed = addon_update.installed_version(game)
     beta, auto = addon_update.channel(config, installed)
-    releases = addon_update.fetch_releases(config.get("addon_repo") or ADDON_REPO, f"ForeverFlipSync/{VERSION}")
+    releases = addon_update.fetch_releases(config.get("addon_repo") or ADDON_REPO, f"AuctionCodexSync/{VERSION}")
     found = addon_update.candidates(releases, beta)
     LATEST[str(game)] = {key: found[0][key] for key in ("version", "beta", "page")} if found else None
     return {"installed": installed, "release": addon_update.newer(installed, releases, beta),
@@ -548,7 +573,7 @@ def update_addon(game: pathlib.Path, release: dict, backups: pathlib.Path | None
     if addon_update.is_development_copy(game):
         raise addon_update.UpdateError("the installed addon is a development copy; it is not replaced")
     backups = backups or config_dir() / "addon-backups"
-    result = addon_update.install(game, release, backups, f"ForeverFlipSync/{VERSION}")
+    result = addon_update.install(game, release, backups, f"AuctionCodexSync/{VERSION}")
     when = "restart the game (files were added or removed)" if result["restart"] else "use /reload in game"
     previous = addon_update.brand(result['previous']) if result['previous'] else 'nothing'
     log(f"Auction Codex updated from {previous} to {addon_update.brand(result['version'])}"
@@ -557,9 +582,9 @@ def update_addon(game: pathlib.Path, release: dict, backups: pathlib.Path | None
 
 
 def check_helper(config: dict, fetch=None, exe=None) -> dict:
-    """{current, release, frozen}: a newer ForeverFlip Sync for the chosen channel (self_update)."""
+    """{current, release, frozen}: a newer Auction Codex Sync for the chosen channel (self_update)."""
     fetch = fetch or addon_update.fetch_releases
-    releases = fetch(config.get("addon_repo") or ADDON_REPO, f"ForeverFlipSync/{VERSION}")
+    releases = fetch(config.get("addon_repo") or ADDON_REPO, f"AuctionCodexSync/{VERSION}")
     exe = self_update.running_executable() if exe is None else exe
     return self_update.check(releases, bool(config.get("beta")), VERSION, exe or None)
 

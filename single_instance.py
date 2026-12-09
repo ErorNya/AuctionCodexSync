@@ -1,11 +1,11 @@
-"""Only one ForeverFlip Sync runs at a time: two copies shared the state file and uploaded every scan
+"""Only one Auction Codex Sync runs at a time: two copies shared the state file and uploaded every scan
 twice. A second start asks the running one to show its window, and ends."""
 
 from __future__ import annotations
 
 import os
 
-NAME = "ForeverFlipSync"
+NAME = "AuctionCodexSync"
 ALREADY_EXISTS = 183
 
 

@@ -1,6 +1,6 @@
 """Community data aggregator, run by GitHub Actions in the data repository.
 
-Anyone with a GitHub account can contribute scans. The ForeverFlip Sync helper checks a scan, puts it
+Anyone with a GitHub account can contribute scans. The Auction Codex Sync helper checks a scan, puts it
 into a secret gist of the uploader and opens an issue "Scan upload: ..." that points to the gist. For
 every such issue this script:
 
@@ -109,7 +109,7 @@ class Hub:
         req.add_header("Accept", accept)
         if auth:
             req.add_header("Authorization", f"Bearer {self.token}")
-        req.add_header("User-Agent", "ForeverFlip-aggregator")
+        req.add_header("User-Agent", "AuctionCodex-aggregator")
         req.add_header("X-GitHub-Api-Version", "2022-11-28")
         if content_type:
             req.add_header("Content-Type", content_type)

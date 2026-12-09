@@ -1,6 +1,6 @@
 # Pictures: where they come from
 
-The pictures of ForeverFlip Sync were redrawn for this project from one approved raster reference of
+The pictures of Auction Codex Sync were redrawn for this project from one approved raster reference of
 the window; there is no editable design source. The hover, pressed and disabled states are derived
 from it. 1x, 2x, 3x and 4x are as delivered, 1.25x, 1.5x, 1.75x and 2.5x are reduced from 4x.
 

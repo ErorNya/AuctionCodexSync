@@ -718,7 +718,7 @@ class SyncWindow:
                 core.save_json(folder/'config.json', config)
             except OSError:
                 pass
-        self.helper_release = None  # a newer ForeverFlip Sync for this channel
+        self.helper_release = None  # a newer Auction Codex Sync for this channel
         self.helper_text = tk.StringVar(value='')
         self.helper_running = self.helper_cancel = False
         self.game = self.session = None
@@ -1265,7 +1265,7 @@ class SyncWindow:
             self.start_update()
             self.check_helper()
 
-    # --- ForeverFlip Sync's own updates -----------------------------------------------------------
+    # --- Auction Codex Sync's own updates -----------------------------------------------------------
 
     def check_helper(self):
         if self.helper_running or self.closing:
@@ -1308,7 +1308,7 @@ class SyncWindow:
         self.helper_running, self.helper_cancel = True, False
         self.helper_text.set(f'Downloading {addon_update.sync_brand(release["version"])}…')
         self.helper_link.configure(text='Cancel')
-        agent = f'ForeverFlipSync/{self.core.VERSION}'
+        agent = f'AuctionCodexSync/{self.core.VERSION}'
 
         def progress(done, total):
             self.events.put(('helper_progress', (done, total)))
@@ -1441,7 +1441,7 @@ class SyncWindow:
                 self.events.put(('account', None))
                 return
             try:
-                login = github_login.whoami(token, f'ForeverFlipSync/{self.core.VERSION}')
+                login = github_login.whoami(token, f'AuctionCodexSync/{self.core.VERSION}')
             except Exception:
                 login = 'GitHub'  # offline: the sign-in is kept, its name is read later
             self.events.put(('account', (login, source)))
@@ -1468,7 +1468,7 @@ class SyncWindow:
         self.account_text.set('Asking GitHub for a code…')
         self.refresh_share_state()
         self.progress.start()
-        agent = f'ForeverFlipSync/{self.core.VERSION}'
+        agent = f'AuctionCodexSync/{self.core.VERSION}'
 
         def work():
             try:

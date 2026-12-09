@@ -10,7 +10,8 @@ import subprocess
 import sys
 
 RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
-NAME = "ForeverFlipSync"
+NAME = "AuctionCodexSync"
+OLD_NAME = "ForeverFlipSync"  # the entry's name before the rename: moved to NAME when it is written
 
 try:
     import winreg
@@ -31,7 +32,7 @@ def command(executable=None, script=None) -> str:
     else:
         python = pathlib.Path(sys.executable)
         windowless = python.with_name("pythonw.exe")  # no console window at sign-in
-        script = script or pathlib.Path(__file__).resolve().with_name("foreverflip_sync.py")
+        script = script or pathlib.Path(__file__).resolve().with_name("auctioncodex_sync.py")
         parts = [str(windowless if windowless.exists() else python), str(script)]
     return subprocess.list2cmdline(parts + ["--tray"])
 
@@ -42,10 +43,24 @@ def current() -> str | None:
         return None
     try:
         with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY) as key:
-            value, _ = winreg.QueryValueEx(key, NAME)
-            return str(value)
+            for name in (NAME, OLD_NAME):
+                try:
+                    value, _ = winreg.QueryValueEx(key, name)
+                    return str(value)
+                except OSError:
+                    pass
     except OSError:
-        return None
+        pass
+    return None
+
+
+def _old_entry() -> bool:
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY) as key:
+            winreg.QueryValueEx(key, OLD_NAME)
+            return True
+    except OSError:
+        return False
 
 
 def enabled() -> bool:
@@ -55,12 +70,20 @@ def enabled() -> bool:
 def enable(cmd: str | None = None) -> None:
     with winreg.CreateKey(winreg.HKEY_CURRENT_USER, RUN_KEY) as key:
         winreg.SetValueEx(key, NAME, 0, winreg.REG_SZ, cmd or command())
+        try:
+            winreg.DeleteValue(key, OLD_NAME)
+        except OSError:
+            pass
 
 
 def disable() -> None:
     try:
         with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY, 0, winreg.KEY_SET_VALUE) as key:
-            winreg.DeleteValue(key, NAME)
+            for name in (NAME, OLD_NAME):
+                try:
+                    winreg.DeleteValue(key, name)
+                except FileNotFoundError:
+                    pass
     except FileNotFoundError:
         pass
 
@@ -72,7 +95,7 @@ def refresh() -> bool:
     if not getattr(sys, "frozen", False):
         return False
     old = current()
-    if old is None or old == command():
+    if old is None or (old == command() and not _old_entry()):
         return False
     enable()
     return True

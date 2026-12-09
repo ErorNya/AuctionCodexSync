@@ -1,14 +1,14 @@
-"""Updates Auction Codex Sync itself from the GitHub releases (ForeverFlipSync.exe beside the addon zip).
+"""Updates Auction Codex Sync itself from the GitHub releases (AuctionCodexSync.exe beside the addon zip).
 
 Every release carries the helper built from the same tag, and GitHub publishes the SHA-256 of each
 file. The running build's own version is found by its SHA-256 among the releases: the version
 constant in the sources is not raised with every release, so comparing with it alone would offer
 the same build again and again. A source run (not frozen) is never replaced.
 
-The new build is downloaded next to the running one (ForeverFlipSync.exe.new), refused unless its
+The new build is downloaded next to the running one (AuctionCodexSync.exe.new), refused unless its
 SHA-256 is the one GitHub published, and can be cancelled while it downloads. Windows does not let a
 running program be overwritten, but it can be renamed: install() renames the running file to
-ForeverFlipSync.exe.old and moves the new one in its place, putting the old one back when that
+AuctionCodexSync.exe.old and moves the new one in its place, putting the old one back when that
 fails. The new build runs from the next start; the .old file is removed then. The settings live in
 the helper's config folder (%APPDATA%) and are not touched.
 """
@@ -23,7 +23,7 @@ import urllib.request
 
 import addon_update
 
-ASSET = "ForeverFlipSync.exe"
+ASSET = "AuctionCodexSync.exe"
 MAX_EXE = 200 * 1024 * 1024
 CHUNK = 256 * 1024
 HOSTS = ("https://github.com/", "https://objects.githubusercontent.com/")

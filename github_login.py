@@ -2,7 +2,7 @@
 
 GitHub's device flow (the one the GitHub CLI uses): the helper asks GitHub for a short code, the
 player enters it at github.com/login/device and approves, and the helper receives a token of the
-ForeverFlip Sync GitHub App. The app's permissions are narrow: the player's gists (the upload) and
+Auction Codex Sync GitHub App. The app's permissions are narrow: the player's gists (the upload) and
 issues of the repositories it is installed on, which is only the community data repository (the
 issue that points to the upload). Only the app's public client ID is built in; there is no client
 secret. The app's tokens do not expire: Sign out, or revoke the app on GitHub, ends them.
@@ -21,7 +21,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-# The ForeverFlip Sync GitHub App (github.com/apps/foreverflip-sync); its client ID is public.
+# The Auction Codex Sync GitHub App (github.com/apps/foreverflip-sync); its client ID is public.
 # config.json may give another as "client_id". A GitHub App ignores scopes: its permissions are set
 # on the app; the scopes are kept for an OAuth app given in the config.
 CLIENT_ID = "Iv23likzV28dBrdSnmFE"
@@ -49,7 +49,7 @@ def _post(url: str, fields: dict, agent: str) -> dict:
         return json.loads(resp.read().decode("utf-8"))
 
 
-def start(cid: str, agent: str = "ForeverFlipSync") -> dict:
+def start(cid: str, agent: str = "AuctionCodexSync") -> dict:
     """Asks GitHub for a device code: {device_code, user_code, verification_uri, interval, expires_in}."""
     if not cid:
         raise LoginError("signing in from the helper is not set up yet (no GitHub App client ID)")
@@ -62,7 +62,7 @@ def start(cid: str, agent: str = "ForeverFlipSync") -> dict:
 
 
 def wait_for_token(cid: str, device: dict, cancelled=lambda: False, sleep=time.sleep, clock=time.monotonic,
-                   agent: str = "ForeverFlipSync") -> str:
+                   agent: str = "AuctionCodexSync") -> str:
     """Polls until the player approves (returns the token), declines, or the code expires."""
     interval = max(1, int(device.get("interval", 5)))
     deadline = clock() + int(device.get("expires_in", 900))
@@ -90,7 +90,7 @@ def wait_for_token(cid: str, device: dict, cancelled=lambda: False, sleep=time.s
     raise LoginError("the code expired before it was entered; sign in again")
 
 
-def whoami(token: str, agent: str = "ForeverFlipSync") -> str:
+def whoami(token: str, agent: str = "AuctionCodexSync") -> str:
     req = urllib.request.Request(USER_URL)
     req.add_header("Accept", "application/vnd.github+json")
     req.add_header("Authorization", f"Bearer {token}")
@@ -112,13 +112,13 @@ def _dpapi(data: bytes, protect: bool) -> bytes:
     buffer = ctypes.create_string_buffer(data, len(data))
     source = Blob(len(data), ctypes.cast(buffer, ctypes.POINTER(ctypes.c_char)))
     result = Blob()
-    entropy_bytes = b"ForeverFlipSync"
+    entropy_bytes = b"AuctionCodexSync"
     entropy_buffer = ctypes.create_string_buffer(entropy_bytes, len(entropy_bytes))
     entropy = Blob(len(entropy_bytes), ctypes.cast(entropy_buffer, ctypes.POINTER(ctypes.c_char)))
     call = crypt32.CryptProtectData if protect else crypt32.CryptUnprotectData
     flags = 0x1  # CRYPTPROTECT_UI_FORBIDDEN
     if protect:
-        ok = call(ctypes.byref(source), "ForeverFlipSync", ctypes.byref(entropy), None, None, flags,
+        ok = call(ctypes.byref(source), "AuctionCodexSync", ctypes.byref(entropy), None, None, flags,
                   ctypes.byref(result))
     else:
         ok = call(ctypes.byref(source), None, ctypes.byref(entropy), None, None, flags, ctypes.byref(result))

@@ -61,7 +61,7 @@ class Tray:
             pystray.Menu.SEPARATOR,
             pystray.MenuItem('Quit', lambda: self.send('quit')),
         )
-        self.icon = pystray.Icon('ForeverFlipSync', self.image(), 'Auction Codex Sync', menu)
+        self.icon = pystray.Icon('AuctionCodexSync', self.image(), 'Auction Codex Sync', menu)
 
         def run():
             icon = self.icon

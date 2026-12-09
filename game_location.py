@@ -1,4 +1,4 @@
-"""Bounded discovery of the game clients ForeverFlip runs in: WoW Forever and WoW Retail.
+"""Bounded discovery of the game clients Auction Codex runs in: WoW Forever and WoW Retail.
 Classic, PTR and beta folders are never taken for them."""
 
 from __future__ import annotations

@@ -1,8 +1,8 @@
-"""Keeps the ForeverFlip addon up to date from the GitHub releases.
+"""Keeps the Auction Codex addon up to date from the GitHub releases.
 
 Releases are tagged v<version>; a version with a suffix (1.2.0-beta.4) is a pre-release, offered only
 to beta testers. The newest release above the installed version is downloaded, checked (the SHA-256
-GitHub publishes for the file, a single ForeverFlip/ folder, the TOC's version), and swapped in for
+GitHub publishes for the file, a single AuctionCodex/ folder, the TOC's version), and swapped in for
 the installed folder. The replaced folder is kept as a zip backup in the helper's folder (the last
 two). Nothing is ever downgraded: a beta tester who leaves the beta keeps the beta until a newer
 release comes.
@@ -20,7 +20,11 @@ import time
 import urllib.request
 import zipfile
 
-ADDON = "ForeverFlip"
+ADDON = "AuctionCodex"
+# The addon's name before Auction Codex. A release also carries a folder of that name with only a
+# TOC naming the old saved variables, so the addon can take the player's data over and the old
+# addon's code is no longer loaded.
+OLD_NAME = "ForeverFlip"
 MAX_ZIP = 20 * 1024 * 1024
 MAX_UNPACKED = 60 * 1024 * 1024
 KEEP_BACKUPS = 2
@@ -86,10 +90,14 @@ def sync_brand(version) -> str:
 
 
 def installed_version(game: pathlib.Path) -> str | None:
-    try:
-        return toc_version((addon_folder(game) / f"{ADDON}.toc").read_text(encoding="utf-8-sig", errors="replace"))
-    except OSError:
-        return None
+    """The installed version; before the first release under the new name, the old addon's."""
+    old = pathlib.Path(game) / "Interface" / "AddOns" / OLD_NAME / f"{OLD_NAME}.toc"
+    for toc in (addon_folder(game) / f"{ADDON}.toc", old):
+        try:
+            return toc_version(toc.read_text(encoding="utf-8-sig", errors="replace"))
+        except OSError:
+            pass
+    return None
 
 
 def fetch_releases(repo: str, agent: str, token: str | None = None) -> list[dict]:
@@ -176,7 +184,8 @@ def download(release: dict, agent: str) -> bytes:
 
 
 def check_package(data: bytes, version: str) -> zipfile.ZipFile:
-    """The release zip, refused unless it is one ForeverFlip/ folder of the expected version."""
+    """The release zip, refused unless it is one AuctionCodex/ folder of the expected version (and
+    the ForeverFlip/ folder that keeps the old saved variables, a TOC only)."""
     try:
         archive = zipfile.ZipFile(io.BytesIO(data))
     except zipfile.BadZipFile as exc:
@@ -187,8 +196,9 @@ def check_package(data: bytes, version: str) -> zipfile.ZipFile:
     for info in archive.infolist():
         name = info.filename
         parts = name.split("/")
-        if (name.startswith("/") or "\\" in name or ":" in name or parts[0] != ADDON
-                or any(p in ("..", ".") for p in parts) or len(parts) < 2):
+        if (name.startswith("/") or "\\" in name or ":" in name or parts[0] not in (ADDON, OLD_NAME)
+                or any(p in ("..", ".") for p in parts) or len(parts) < 2
+                or (parts[0] == OLD_NAME and parts[1:] not in ([""], [f"{OLD_NAME}.toc"]))):
             raise UpdateError(f"unexpected file in the release: {name}")
         normalized = name.rstrip("/").casefold()
         if normalized in members:
@@ -202,7 +212,7 @@ def check_package(data: bytes, version: str) -> zipfile.ZipFile:
     try:
         toc = archive.read(f"{ADDON}/{ADDON}.toc").decode("utf-8-sig", errors="replace")
     except KeyError as exc:
-        raise UpdateError("the release has no ForeverFlip.toc") from exc
+        raise UpdateError("the release has no AuctionCodex.toc") from exc
     if toc_version(toc) != version:
         raise UpdateError(f"the release's TOC says {toc_version(toc)}, not {version}")
     for line in toc.splitlines():
@@ -212,19 +222,34 @@ def check_package(data: bytes, version: str) -> zipfile.ZipFile:
     return archive
 
 
-def backup(folder: pathlib.Path, backups: pathlib.Path, version: str | None) -> pathlib.Path | None:
+def backup(folder: pathlib.Path, backups: pathlib.Path, version: str | None,
+           name: str = ADDON) -> pathlib.Path | None:
     if not folder.is_dir():
         return None
     backups.mkdir(parents=True, exist_ok=True)
-    target = backups / f"{ADDON}-{version or 'unknown'}-{time.strftime('%Y%m%d-%H%M%S')}.zip"
+    target = backups / f"{name}-{version or 'unknown'}-{time.strftime('%Y%m%d-%H%M%S')}.zip"
     with zipfile.ZipFile(target, "w", zipfile.ZIP_DEFLATED) as zf:
         for path in sorted(folder.rglob("*")):
             if path.is_file():
-                zf.write(path, f"{ADDON}/{path.relative_to(folder).as_posix()}")
-    old = sorted(backups.glob(f"{ADDON}-*.zip"), key=lambda p: p.stat().st_mtime)
+                zf.write(path, f"{name}/{path.relative_to(folder).as_posix()}")
+    old = sorted(backups.glob(f"{name}-*.zip"), key=lambda p: p.stat().st_mtime)
     for path in old[:-KEEP_BACKUPS]:
         path.unlink(missing_ok=True)
     return target
+
+
+def replace_old_name(addons: pathlib.Path, stub: pathlib.Path, backups: pathlib.Path,
+                     version: str | None) -> None:
+    """Puts the release's ForeverFlip/ folder (a TOC only) in place of the old addon's folder,
+    which is kept in a backup zip first when it still holds the old addon."""
+    if not stub.is_dir():
+        return
+    legacy = addons / OLD_NAME
+    if legacy.is_dir():
+        if any(p.name != f"{OLD_NAME}.toc" for p in legacy.iterdir()):
+            backup(legacy, backups, version, OLD_NAME)
+        shutil.rmtree(legacy)
+    stub.rename(legacy)
 
 
 def install(game: pathlib.Path, release: dict, backups: pathlib.Path, agent: str) -> dict:
@@ -256,6 +281,8 @@ def install(game: pathlib.Path, release: dict, backups: pathlib.Path, agent: str
             if old.exists() and not folder.exists():
                 old.rename(folder)  # put the previous version back
             raise
+        # only once the new folder is in place: the old addon keeps working until then
+        replace_old_name(addons, staging / OLD_NAME, backups, previous)
     finally:
         shutil.rmtree(staging, ignore_errors=True)
     shutil.rmtree(old, ignore_errors=True)

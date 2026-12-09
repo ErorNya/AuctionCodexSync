@@ -4,7 +4,7 @@ config.json keeps the list in "installs": [{"id", "game"}], and "active" names t
 shows. A profile's client facts (folder flavor such as _forever_, the client version from
 .build.info) are read from its folder, never stored, so a game update is seen at once. Each profile
 has its own sync state (what was shared, the community exchange) and its own addon backups; the
-SavedVariables and the ForeverFlip_Shared addon live in the game folder itself.
+SavedVariables and the AuctionCodex_Shared addon live in the game folder itself.
 
 Older configs had one "game": migrate() turns it into a one-element list whose profile keeps the
 old state.json, so nothing already shared is sent again. "game" is still written for the active
