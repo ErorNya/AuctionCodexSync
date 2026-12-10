@@ -1,0 +1,15 @@
+dist/
+build/
+*.spec
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.env
+.env.*
+# The addon checkout CI puts here for the tests
+addon/
+# Per-developer editor and assistant settings
+.claude/
+.vscode/
+CLAUDE.md

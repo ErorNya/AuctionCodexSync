@@ -1,0 +1,46 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+  # The tests run the addon's Lua from its main branch: a change there can break them too.
+  schedule:
+    - cron: "17 5 * * *"
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Check and test
+    # The helper is Windows-only (tkinter, the tray, the registry); the aggregator runs on Linux.
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/checkout@v7
+        with:
+          repository: ${{ vars.ADDON_REPOSITORY || 'ErorNya/AuctionCodex' }}
+          path: addon
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements-dev.txt
+
+      - name: Install test dependencies
+        run: python -m pip install -r requirements-dev.txt
+
+      - name: Check the Python (unused imports, undefined names)
+        shell: bash
+        run: python -m pyflakes *.py tests tools
+
+      - name: Run tests
+        run: python -m unittest discover -s tests -p "test_*.py"

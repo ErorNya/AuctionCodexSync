@@ -551,4 +551,5 @@ SHARED_TOC = """## Interface: 16001, 120105
 ## IconTexture: Interface\\AddOns\\AuctionCodex\\Media\\Logo
 
 Data.lua
+Plans.lua
 """

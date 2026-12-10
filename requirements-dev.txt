@@ -1,0 +1,4 @@
+# Tests: lupa runs the addon's Lua (from the addon checkout), Pillow draws the tray icon.
+lupa==2.8
+pyflakes==4.1.0
+Pillow==11.3.0

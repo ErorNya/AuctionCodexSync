@@ -38,7 +38,7 @@ class Tray:
                 return image
             except (OSError, ValueError):
                 continue
-        return Image.new('RGB', (64, 64), (38, 117, 241))
+        return Image.new('RGB', (64, 64), (119, 117, 255))
 
     def show(self, notice: str | None = None) -> bool:
         """Puts the icon in the notification area (once); False when there is no icon to show, so the
@@ -81,6 +81,18 @@ class Tray:
                     self.icon = None
         threading.Thread(target=run, name='tray', daemon=True).start()
         return True
+
+    def set_icon(self, icon_path):
+        """Changes the picture (the status, or the taskbar's colours): at once when the icon is up, and
+        for the next time it is shown."""
+        paths = [icon_path] if isinstance(icon_path, (str, pathlib.Path)) else list(icon_path)
+        self.icon_paths = [pathlib.Path(p) for p in paths]
+        icon = self.icon
+        if icon is not None:
+            try:
+                icon.icon = self.image()
+            except Exception:  # the old picture stays
+                pass
 
     def title(self, text: str):
         """The tooltip of the icon: the current status."""

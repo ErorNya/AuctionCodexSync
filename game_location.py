@@ -110,8 +110,9 @@ def running_locations() -> list[str]:
 def common_locations() -> list[pathlib.Path]:
     roots = [pathlib.Path.cwd(), pathlib.Path(sys.executable).parent]
     roots.extend(pathlib.Path(p) for p in GAME_PATHS)
-    if os.environ.get('FF_GAME'):
-        roots.insert(0, pathlib.Path(os.environ['FF_GAME']))
+    given = os.environ.get('ACX_GAME') or os.environ.get('FF_GAME')  # FF_GAME: the name before the rename
+    if given:
+        roots.insert(0, pathlib.Path(given))
     if os.name == 'nt':
         import ctypes
         mask = ctypes.windll.kernel32.GetLogicalDrives()

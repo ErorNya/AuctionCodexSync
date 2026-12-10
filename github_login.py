@@ -123,15 +123,15 @@ def _dpapi(data: bytes, protect: bool) -> bytes:
     else:
         ok = call(ctypes.byref(source), None, ctypes.byref(entropy), None, None, flags, ctypes.byref(result))
     if not ok:
-        raise OSError("Windows could not " + ("encrypt" if protect else "decrypt") + " the GitHub sign-in")
+        raise OSError("Windows could not " + ("encrypt" if protect else "decrypt") + " the sign-in")
     try:
         return ctypes.string_at(result.pbData, result.cbData)
     finally:
         kernel32.LocalFree(result.pbData)
 
 
-def save_token(folder: pathlib.Path, token: str) -> None:
-    path = pathlib.Path(folder) / TOKEN_FILE
+def save_token(folder: pathlib.Path, token: str, name: str = TOKEN_FILE) -> None:
+    path = pathlib.Path(folder) / name
     data = token.encode("utf-8")
     if os.name == "nt":
         data = b"DPAPI1" + _dpapi(data, True)
@@ -142,8 +142,8 @@ def save_token(folder: pathlib.Path, token: str) -> None:
     tmp.replace(path)
 
 
-def load_token(folder: pathlib.Path) -> str | None:
-    path = pathlib.Path(folder) / TOKEN_FILE
+def load_token(folder: pathlib.Path, name: str = TOKEN_FILE) -> str | None:
+    path = pathlib.Path(folder) / name
     try:
         data = path.read_bytes()
     except OSError:
@@ -159,8 +159,8 @@ def load_token(folder: pathlib.Path) -> str | None:
     return token or None
 
 
-def forget(folder: pathlib.Path) -> None:
+def forget(folder: pathlib.Path, name: str = TOKEN_FILE) -> None:
     try:
-        (pathlib.Path(folder) / TOKEN_FILE).unlink()
+        (pathlib.Path(folder) / name).unlink()
     except FileNotFoundError:
         pass

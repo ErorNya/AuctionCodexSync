@@ -24,7 +24,8 @@ Usage:
 
 Signing in: the window's "Sign in with GitHub" button, or --login in a console (GitHub's device flow:
 enter the code shown at github.com/login/device). The token is kept encrypted for this Windows user.
-It is also read from FF_GITHUB_TOKEN, the config file, or the GitHub CLI (gh auth token).
+It is also read from ACX_GITHUB_TOKEN (FF_GITHUB_TOKEN before the rename), the config file, or
+the GitHub CLI (gh auth token).
 """
 
 from __future__ import annotations
@@ -51,6 +52,7 @@ import ffscan  # noqa: E402
 from ffscan import scope_file  # noqa: E402
 from game_location import locate_game, GameNotFound, AmbiguousGame  # noqa: E402
 import github_login  # noqa: E402
+import site_link  # noqa: E402
 import addon_update  # noqa: E402
 import profiles  # noqa: E402
 import self_update  # noqa: E402
@@ -152,8 +154,9 @@ def find_token(config: dict) -> str | None:
 def token_source(config: dict) -> tuple[str | None, str | None]:
     """The GitHub token for uploads and where it came from: "environment", "helper" (signed in from
     the helper), "config" or "gh" (the GitHub CLI)."""
-    if os.environ.get("FF_GITHUB_TOKEN"):
-        return os.environ["FF_GITHUB_TOKEN"], "environment"
+    given = os.environ.get("ACX_GITHUB_TOKEN") or os.environ.get("FF_GITHUB_TOKEN")
+    if given:
+        return given, "environment"
     token = github_login.load_token(config_dir())
     if token:
         return token, "helper"
@@ -546,6 +549,8 @@ def download_shared(game: pathlib.Path, repo: str, uploaded: list[str] | None = 
     folder.mkdir(parents=True, exist_ok=True)
     remove_old_shared(addons)
     (folder / "AuctionCodex_Shared.toc").write_text(ffscan.SHARED_TOC, encoding="utf-8")
+    if not (folder / "Plans.lua").exists():  # the toc names it; the site link fills it
+        (folder / "Plans.lua").write_text(site_link.plans_file([], int(time.time())), encoding="utf-8")
     tmp = folder / "Data.lua.tmp"
     tmp.write_text(ffscan.lua_data_file(texts, time.time(), uploaded, for_addon or None, LATEST.get(str(game))),
                    encoding="utf-8")
@@ -739,6 +744,11 @@ def community_status(state: dict) -> list[str]:
         parts.insert(0, f"sent {_when(exchange['shared_at'])}")
     if parts:
         lines.append("Your scans: " + ", ".join(parts))
+    link = state.get("site") or {}
+    if link.get("error") and (link.get("error_at") or 0) >= (link.get("ok_at") or 0):
+        lines.append(f"Site: error {_when(link['error_at'])} · {link['error']}")
+    elif link.get("ok_at"):
+        lines.append(f"Site: prices, plans and journal exchanged {_when(link['ok_at'])}")
     return lines
 
 
@@ -773,6 +783,34 @@ class SyncSession:
                 self.state.pop('warned', None)
             self.token = token
 
+    def site_pass(self):
+        """Prices and plans from the site, the journal back to it, when Sync is linked to the site.
+        Its failures are its own: they never hold back the community exchange."""
+        folder = config_dir()
+        token = site_link.load_token(folder)
+        if not token:
+            return None
+        link = self.state.setdefault("site", {})
+        try:
+            done = site_link.exchange(self.game, folder, site_link.site_url(self.config), token, self.state,
+                                      my_scopes(self.game), saved_variable_files(self.game),
+                                      agent=f"AuctionCodexSync/{VERSION}")
+        except site_link.SignedOut as exc:
+            github_login.forget(folder, site_link.TOKEN_FILE)
+            link["error"], link["error_at"] = str(exc), int(time.time())
+            log(f"Site: {exc}.")
+            return None
+        except (site_link.LinkError, urllib.error.URLError, OSError, ValueError) as exc:
+            reason = f"no connection to the site ({exc.reason})" if isinstance(exc, urllib.error.URLError) else str(exc)
+            link["error"], link["error_at"] = reason, int(time.time())
+            log(f"Site: {reason}.")
+            return None
+        if done["official"]:
+            log("Site: new hourly prices for your auction houses. In game, use /reload to read them.")
+        if done["sent"]:
+            log(f"Site: sent {done['sent']} journal entries.")
+        return done
+
     def fingerprint(self):
         result = {}
         for path in saved_variable_files(self.game):
@@ -805,6 +843,8 @@ class SyncSession:
             raise
         else:
             self.last_seen = before  # a save made during the transfer must trigger another pass
+            if download or changed:
+                self.site_pass()
             self.retry_at = self.failures = 0
             self.next_follow = time.monotonic() + 60
             if download:
@@ -855,7 +895,7 @@ def runtime_check(check_gui=True, check_network=False):
         root = tkinter.Tk()
         root.withdraw()
         try:
-            if sync_gui.Images(root, sync_gui.Scale(root)).get('app-icon') is None:
+            if sync_gui.Images(root, sync_gui.Scale(root)).app_icon(32) is None:
                 raise RuntimeError(f'The window images are missing from {sync_gui.ASSETS}')
             root.update_idletasks()
             import smooth
@@ -900,7 +940,7 @@ def main(argv=None) -> int:
         return console_login(config)
     if args.update_addon:
         try:
-            game = find_game(args.game or os.environ.get("FF_GAME") or config.get("game"))
+            game = find_game(args.game or os.environ.get("ACX_GAME") or os.environ.get("FF_GAME") or config.get("game"))
             status = addon_pass(game, config, install=True)
             if apply_beta_choice(config, status):
                 save_json(folder / "config.json", config)
@@ -921,7 +961,7 @@ def main(argv=None) -> int:
         import sync_gui
         return sync_gui.launch(args, config, folder, sys.modules[__name__])
     try:
-        game = find_game(args.game or os.environ.get("FF_GAME") or config.get("game"))
+        game = find_game(args.game or os.environ.get("ACX_GAME") or os.environ.get("FF_GAME") or config.get("game"))
     except (GameNotFound, AmbiguousGame) as exc:
         log(str(exc))
         log('Use --game "<your Forever folder>" or start the desktop window to choose it.')
