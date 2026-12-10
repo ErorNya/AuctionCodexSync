@@ -80,14 +80,34 @@ def log(message: str) -> None:
 def config_dir() -> pathlib.Path:
     base = pathlib.Path(os.environ.get("APPDATA") or str(pathlib.Path.home() / ".config"))
     path = base / "AuctionCodexSync"
-    old = base / f"{OLD_NAME}Sync"  # the helper's folder before the rename: taken over once
-    if not path.exists() and old.is_dir():
-        try:
-            old.rename(path)
-        except OSError:
-            pass
+    take_over_old_folder(base / f"{OLD_NAME}Sync", path)
     path.mkdir(parents=True, exist_ok=True)
     return path
+
+
+def take_over_old_folder(old: pathlib.Path, path: pathlib.Path) -> None:
+    """Moves the helper's folder from before the rename (ForeverFlipSync) to the new name and removes
+    it. Checked at every start, so a folder left by a failed move, or written again by an old helper
+    still running, goes too: what the new folder lacks is copied over, what it has is kept."""
+    if not old.is_dir():
+        return
+    if not path.exists():
+        try:
+            old.rename(path)
+            return
+        except OSError:
+            pass
+    try:
+        for item in old.rglob("*"):
+            target = path / item.relative_to(old)
+            if item.is_dir():
+                target.mkdir(parents=True, exist_ok=True)
+            elif not target.exists():
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(item, target)
+    except OSError:
+        return  # nothing is removed unless all of it was copied
+    shutil.rmtree(old, ignore_errors=True)
 
 
 def remove_old_shared(addons: pathlib.Path) -> None:
