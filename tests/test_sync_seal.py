@@ -3,7 +3,7 @@ import random
 import unittest
 
 __import__('_setup')  # this repository and the addon's test helpers on the path
-from ffscan import _hash
+from acxscan import _hash
 from test_addon import runtime
 
 

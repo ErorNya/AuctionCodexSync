@@ -29,7 +29,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-import ffscan
+import acxscan
 import github_login
 
 SITE = "https://aucodex.duckdns.org"
@@ -91,7 +91,7 @@ def _call(site: str, path: str, body=None, token: str | None = None, agent: str 
         raise LinkError(f"the site answered {exc.code} {exc.reason}") from exc
 
 
-# --- Signing in ------------------------------------------------------------------------------------
+# Signing in
 
 def start(site: str, agent: str = "AuctionCodexSync") -> dict:
     """{device_code, user_code, verification_uri, interval, expires_in}."""
@@ -150,7 +150,7 @@ def sign_out(folder: pathlib.Path, game: pathlib.Path | None, site: str, agent: 
         write_plans(game, [], int(time.time()))
 
 
-# --- Houses ----------------------------------------------------------------------------------------
+# Houses
 
 def site_scope(scope: str) -> str | None:
     """The site's name of an auction house: "EU Normal-Alliance"; a hardcore one is "EU Hardcore-…".
@@ -175,7 +175,7 @@ def house_of(scope: str) -> tuple[str, int] | None:
     return region.lower(), HOUSES[ruleset][SIDES.index(side)]
 
 
-# --- Prices and plans into the game ----------------------------------------------------------------
+# Prices and plans into the game
 
 def merge_packs(texts: list[str]) -> str:
     """One Data.lua from the site's packs of several houses. Each pack is the collector's data_file():
@@ -211,7 +211,7 @@ def merge_packs(texts: list[str]) -> str:
 
 def _lua(value) -> str:
     if isinstance(value, str):
-        return ffscan.lua_string(value)
+        return acxscan.lua_string(value)
     if isinstance(value, bool):
         return "true" if value else "false"
     if isinstance(value, (int, float)):
@@ -247,7 +247,7 @@ def _write(path: pathlib.Path, text: str) -> None:
 def write_plans(game: pathlib.Path, plans: list[dict], generated: int) -> None:
     folder = game / "Interface" / "AddOns" / "AuctionCodex_Shared"
     if not (folder / "AuctionCodex_Shared.toc").exists():
-        _write(folder / "AuctionCodex_Shared.toc", ffscan.SHARED_TOC)
+        _write(folder / "AuctionCodex_Shared.toc", acxscan.SHARED_TOC)
     if not (folder / "Data.lua").exists():
         _write(folder / "Data.lua", "")
     _write(folder / "Plans.lua", plans_file(plans, generated))
@@ -259,7 +259,7 @@ def write_official(game: pathlib.Path, texts: list[str]) -> None:
     _write(folder / "Data.lua", merge_packs(texts))
 
 
-# --- The journal back to the site ------------------------------------------------------------------
+# The journal back to the site
 
 def secret(folder: pathlib.Path) -> bytes:
     path = pathlib.Path(folder) / SECRET_FILE
@@ -292,7 +292,7 @@ def read_chars(text: str) -> dict:
     at = text.find('\n["chars"] = {', start)
     if start < 0 or at < 0 or (0 <= raw < at):
         return {}
-    reader = ffscan._Reader(text)
+    reader = acxscan._Reader(text)
     reader.i = text.find("{", at)
     chars = reader.value()
     return chars if isinstance(chars, dict) else {}
@@ -330,7 +330,7 @@ def journal_entries(chars: dict, key: bytes, sent: dict) -> tuple[list[dict], di
     return rows, newest
 
 
-# --- One pass ----------------------------------------------------------------------------------------
+# One pass
 
 def exchange(game: pathlib.Path, folder: pathlib.Path, site: str, token: str, state: dict, scopes: set[str],
              saved_files: list[pathlib.Path], agent: str = "AuctionCodexSync") -> dict:
@@ -368,7 +368,7 @@ def exchange(game: pathlib.Path, folder: pathlib.Path, site: str, token: str, st
             if link.get("read", {}).get(str(path)) == mark:
                 continue
             chars = read_chars(path.read_text(encoding="utf-8", errors="replace"))
-        except (OSError, ffscan.LuaError):
+        except (OSError, acxscan.LuaError):
             continue
         rows, newest = journal_entries(chars, key, sent)
         for n in range(0, len(rows), UPLOAD):

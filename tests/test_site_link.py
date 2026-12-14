@@ -7,7 +7,7 @@ import unittest
 from unittest.mock import patch
 
 import auctioncodex_sync as helper
-import ffscan
+import acxscan
 import site_link
 
 
@@ -15,10 +15,10 @@ def pack(scopes, scans):
     """A pack as the site's export.data_file writes it."""
     lines = ["-- Written by the Auction Codex collector.", "local shared = {}", "AuctionCodexShared = shared",
              "local covered = {"]
-    lines += [f"    [{ffscan.lua_string(s)}] = {at}," for s, at in scopes]
+    lines += [f"    [{acxscan.lua_string(s)}] = {at}," for s, at in scopes]
     lines += ["}", "shared.official = covered", "shared.sales = {", "}", "local kept = {}", "for _ in pairs({}) do",
               "end"]
-    lines += [f"kept[#kept + 1] = {ffscan.lua_string(t)}" for t in scans]
+    lines += [f"kept[#kept + 1] = {acxscan.lua_string(t)}" for t in scans]
     lines.append("shared.scans = kept")
     return "\n".join(lines) + "\n"
 
@@ -132,7 +132,7 @@ class Files(unittest.TestCase):
         text = site_link.plans_file([{"id": 7, "title": 'Cloth "run"', "state": "active", "scope": "EU Normal-Alliance",
                                       "items": [{"item": 2589, "action": "buy_and_sell", "quantity": 40,
                                                  "max_price": 900, "target": 1500}]}], 1000)
-        plans = ffscan.lua_assignment(text, "AuctionCodexPlans")
+        plans = acxscan.lua_assignment(text, "AuctionCodexPlans")
         self.assertEqual(plans["generated"], 1000)
         first = plans["plans"][0]
         self.assertEqual((first["id"], first["title"], first["scope"]), (7, 'Cloth "run"', "EU Normal-Alliance"))
@@ -195,7 +195,7 @@ class Exchange(unittest.TestCase):
         addons = self.game / "Interface" / "AddOns"
         self.assertIn("FF1|x|1|a", (addons / "AuctionCodex_Official" / "Data.lua").read_text(encoding="utf-8"))
         self.assertIn("Data.lua", (addons / "AuctionCodex_Official" / "AuctionCodex_Official.toc").read_text())
-        plans = ffscan.lua_assignment((addons / "AuctionCodex_Shared" / "Plans.lua").read_text(encoding="utf-8"),
+        plans = acxscan.lua_assignment((addons / "AuctionCodex_Shared" / "Plans.lua").read_text(encoding="utf-8"),
                                       "AuctionCodexPlans")
         self.assertEqual(plans["plans"][0]["scope"], "EU Normal-Alliance")
         self.assertTrue(all(token == "tok" for _, _, token in self.calls))
@@ -209,7 +209,7 @@ class Exchange(unittest.TestCase):
         self.assertIn("Site: prices, plans and journal exchanged", "\n".join(helper.community_status(state)))
 
     def test_shared_toc_names_the_plans(self):
-        self.assertIn("Plans.lua", ffscan.SHARED_TOC)
+        self.assertIn("Plans.lua", acxscan.SHARED_TOC)
 
 
 if __name__ == "__main__":

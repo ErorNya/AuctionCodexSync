@@ -7,7 +7,7 @@ import time
 import unittest
 
 from test_addon import runtime
-from test_sync import RAW, ffscan, saved_variables
+from test_sync import RAW, acxscan, saved_variables
 
 TIP = """
     tooltipLines = {}
@@ -26,14 +26,14 @@ def clean(text):
 def with_sync(scan_age, sync_age, scans=True):
     lua = runtime()
     lua.execute(RAW)
-    scan = ffscan.scans_from_saved_variables(saved_variables(lua))[0]
+    scan = acxscan.scans_from_saved_variables(saved_variables(lua))[0]
     lua.execute(f'''local F = AuctionCodex
     F.Data.market(F.db, F.Engine.scope()).scannedAt = F.Engine.clock() - {scan_age}''')
     if sync_age is not None:
         clock = lua.eval('AuctionCodex.Engine.clock()')
         at = int(clock - sync_age)
-        text = ffscan.encode_summary(scan.scope, at, ffscan.summarize(scan))
-        lua.execute(ffscan.lua_data_file([text] if scans else [], time.time()))
+        text = acxscan.encode_summary(scan.scope, at, acxscan.summarize(scan))
+        lua.execute(acxscan.lua_data_file([text] if scans else [], time.time()))
         lua.eval('AuctionCodex.Raw.importCommunity()')
     return lua
 

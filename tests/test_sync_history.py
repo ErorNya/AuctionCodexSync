@@ -6,7 +6,7 @@ import tempfile
 import time
 import unittest
 
-from test_sync import FakeHub, aggregate, ffscan, make_scan
+from test_sync import FakeHub, aggregate, acxscan, make_scan
 
 
 def big_market(scale=None, extra=()):
@@ -40,7 +40,7 @@ class HistoryTests(unittest.TestCase):
     def history(self, scale=None, days_ago=1):
         shared = self.data / 'shared'
         shared.mkdir(exist_ok=True)
-        items = ffscan.summarize(make_scan(self.now - days_ago * 86400, big_market(scale)))
+        items = acxscan.summarize(make_scan(self.now - days_ago * 86400, big_market(scale)))
         aggregate.add_summary(shared, 'Realm-Alliance', self.now - days_ago * 86400, items)
 
     def test_prices_far_from_the_history_are_left_out(self):

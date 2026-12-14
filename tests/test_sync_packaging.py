@@ -8,13 +8,13 @@ import unittest
 from unittest.mock import patch
 
 import auctioncodex_sync as helper
-import ffscan
+import acxscan
 
 
 class SharedTocTests(unittest.TestCase):
     def test_the_shared_data_addon_is_listed_with_auction_codex(self):
-        self.assertIn('## Category-enUS: Auctions', ffscan.SHARED_TOC)
-        self.assertIn('## Group: AuctionCodex', ffscan.SHARED_TOC)
+        self.assertIn('## Category-enUS: Auctions', acxscan.SHARED_TOC)
+        self.assertIn('## Group: AuctionCodex', acxscan.SHARED_TOC)
 
 
 class RuntimeCheckTests(unittest.TestCase):

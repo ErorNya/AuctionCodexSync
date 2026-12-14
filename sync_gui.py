@@ -253,7 +253,7 @@ def chamfered(canvas, x, y, w, h, cut, fill, outline, corners='all', tags=()):
     return canvas.create_polygon(pts, fill=fill, outline=outline, width=1, tags=tags)
 
 
-# --- Hand-drawn widgets ---------------------------------------------------------------------------
+# Hand-drawn widgets
 
 class Widget:
     """The ttk-style state()/instate() pair for the hand-drawn widgets (only "disabled"), and the
@@ -911,7 +911,7 @@ class SyncWindow:
         if getattr(args, 'tray', False):
             self.start_hidden()
 
-    # --- Building ---------------------------------------------------------------------------------
+    # Building
 
     def bind_var(self, widget, variable, callback):
         """Calls `callback` when `variable` changes, for as long as `widget` lives (a rebuilt window
@@ -1180,7 +1180,7 @@ class SyncWindow:
         except (tk.TclError, ValueError):
             pass
 
-    # --- Drawing ----------------------------------------------------------------------------------
+    # Drawing
 
     def draw_background(self, w, h):
         """The page: the design's grain tile over the whole canvas (flat colour without the file)."""
@@ -1420,7 +1420,7 @@ class SyncWindow:
         if value:
             self.tone('busy')
 
-    # --- Addon updates ----------------------------------------------------------------------------
+    # Addon updates
 
     def beta_changed(self):
         """The player chose the channel: from now on the installed build no longer chooses it."""
@@ -1494,7 +1494,7 @@ class SyncWindow:
             self.start_update()
             self.check_helper()
 
-    # --- Auction Codex Sync's own updates -----------------------------------------------------------
+    # Auction Codex Sync's own updates
 
     def check_helper(self):
         if self.helper_running or self.closing:
@@ -1553,7 +1553,7 @@ class SyncWindow:
                 self.events.put(('helper_error', self.core.describe(error)))
         threading.Thread(target=work, daemon=True).start()
 
-    # --- Installations ----------------------------------------------------------------------------
+    # Installations
 
     NAMES: dict = {}
 
@@ -1637,7 +1637,7 @@ class SyncWindow:
                 state = {}
         self.community_text.set(community_lines(self.core.community_status(state if isinstance(state, dict) else {})))
 
-    # --- GitHub sign-in ---------------------------------------------------------------------------
+    # GitHub sign-in
 
     def refresh_share_state(self):
         """Sharing needs a GitHub sign-in: the switch is usable only then."""
@@ -1714,7 +1714,7 @@ class SyncWindow:
                 self.events.put(('login_error', self.core.describe(error)))
         threading.Thread(target=work, daemon=True).start()
 
-    # --- Site sign-in: prices and plans into the game, the journal back ----------------------------
+    # Site sign-in: prices and plans into the game, the journal back
 
     def refresh_site_state(self):
         if self.site_running:
@@ -1758,7 +1758,7 @@ class SyncWindow:
         self.login_running = False
         self.refresh_share_state()
 
-    # --- Game and sync ----------------------------------------------------------------------------
+    # Game and sync
 
     def discover(self):
         def work():

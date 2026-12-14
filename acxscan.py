@@ -25,7 +25,7 @@ BUCKET = math.log(1.02)
 DIGITS = "0123456789abcdefghijklmnopqrstuvwxyz"
 
 
-# --- SavedVariables ----------------------------------------------------------------------------
+# SavedVariables
 
 class LuaError(ValueError):
     pass
@@ -204,7 +204,7 @@ def lua_assignments(text: str) -> dict:
         out[m.group(1)] = reader.value()
 
 
-# --- Raw scans ---------------------------------------------------------------------------------
+# Raw scans
 
 @dataclass
 class Auction:
@@ -293,7 +293,7 @@ def scans_from_saved_variables(text: str, skip=None, parse: bool = True) -> list
     return out
 
 
-# --- Seal --------------------------------------------------------------------------------------
+# Seal
 
 # _hash is h = (h * 31 + byte) % SEAL_MOD over the bytes, which is the sum of byte * 31^(n-1-i):
 # with the powers worked out once the sum runs in C. Byte by byte a full scan took a second.
@@ -403,7 +403,7 @@ def decode_raw(text: str) -> RawScan:
     return scan
 
 
-# --- Summaries ---------------------------------------------------------------------------------
+# Summaries
 
 REGIONS = ("us", "eu", "kr", "tw", "cn")
 

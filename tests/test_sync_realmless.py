@@ -2,7 +2,7 @@
 import unittest
 
 __import__('_setup')  # this repository and the addon's test helpers on the path
-import ffscan
+import acxscan
 from test_addon import run
 
 REALMLESS = """
@@ -40,10 +40,10 @@ class RealmlessScanTests(unittest.TestCase):
         assert(E.rehome() == false, 'once')
         local s = AuctionCodexRaw.scans[1]
         return s.scope, s.at, s.count, s.seal, s.realm""")
-        scan = ffscan.RawScan(scope=scope, at=at, realm=realm, faction='Alliance', addon='x',
-                              rows=ffscan.parse_rows('1,1,100,0,0,3,0,c,'))
+        scan = acxscan.RawScan(scope=scope, at=at, realm=realm, faction='Alliance', addon='x',
+                              rows=acxscan.parse_rows('1,1,100,0,0,3,0,c,'))
         self.assertEqual((scope, realm, count), ('EU Normal-Alliance', 'EU Normal', 1))
-        self.assertEqual(ffscan.compute_seal(scan), seal, 'the renamed scan can still be shared')
+        self.assertEqual(acxscan.compute_seal(scan), seal, 'the renamed scan can still be shared')
 
     def test_a_scan_refused_for_its_empty_name_is_shared_after_the_move(self):
         """Issue 3: 3.3.0 kept scans of "-Horde", which Sync refused as a bad auction house name."""
@@ -54,12 +54,12 @@ class RealmlessScanTests(unittest.TestCase):
         assert(E.rehome() == true)
         local s = AuctionCodexRaw.scans[1]
         return s.scope, s.at, s.seal, s.realm""")
-        scan = ffscan.RawScan(scope=scope, at=at, realm=realm, faction='Horde', addon='3.4.0',
-                              rows=ffscan.parse_rows('1,1,100,0,0,3,0,c,'))
+        scan = acxscan.RawScan(scope=scope, at=at, realm=realm, faction='Horde', addon='3.4.0',
+                              rows=acxscan.parse_rows('1,1,100,0,0,3,0,c,'))
         scan.seal = seal
         self.assertEqual(scope, 'EU Normal-Horde')
-        self.assertEqual(ffscan.compute_seal(scan), seal)
-        self.assertNotEqual(ffscan.check(scan, 600), 'bad auction house name')
+        self.assertEqual(acxscan.compute_seal(scan), seal)
+        self.assertNotEqual(acxscan.check(scan, 600), 'bad auction house name')
 
 
 if __name__ == '__main__':

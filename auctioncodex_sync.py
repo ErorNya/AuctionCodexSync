@@ -48,8 +48,8 @@ import urllib.parse
 import urllib.request
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
-import ffscan  # noqa: E402
-from ffscan import scope_file  # noqa: E402
+import acxscan  # noqa: E402
+from acxscan import scope_file  # noqa: E402
 from game_location import locate_game, GameNotFound, AmbiguousGame  # noqa: E402
 import github_login  # noqa: E402
 import site_link  # noqa: E402
@@ -77,7 +77,7 @@ def log(message: str) -> None:
         print(line.encode(encoding, "replace").decode(encoding), flush=True)
 
 
-# --- Configuration -------------------------------------------------------------------------------
+# Configuration
 
 def config_dir() -> pathlib.Path:
     base = pathlib.Path(os.environ.get("APPDATA") or str(pathlib.Path.home() / ".config"))
@@ -188,7 +188,7 @@ def console_login(config: dict) -> int:
         return 1
 
 
-# --- GitHub ---------------------------------------------------------------------------------------
+# GitHub
 
 class GitHub:
     def __init__(self, repo: str, token: str | None):
@@ -234,15 +234,15 @@ class GitHub:
         return comments[-1]["body"] if comments else ""
 
 
-# --- Upload ----------------------------------------------------------------------------------------
+# Upload
 
 PART = 900_000  # characters per gist file, so that every part is returned whole
 
 
-def package(scan: ffscan.RawScan) -> tuple[bytes, dict[str, str]]:
+def package(scan: acxscan.RawScan) -> tuple[bytes, dict[str, str]]:
     """The file to share (the scan, gzip-compressed, unchanged) and its gist parts (base64)."""
     # Level 6, not 9: five times faster (0.3 s against 1.6 s for a full scan) for 4% more bytes.
-    packed = gzip.compress(ffscan.encode_raw(scan).encode("utf-8"), compresslevel=6, mtime=0)
+    packed = gzip.compress(acxscan.encode_raw(scan).encode("utf-8"), compresslevel=6, mtime=0)
     text = base64.b64encode(packed).decode("ascii")
     parts = {f"scan.{k // PART + 1:03d}.b64": text[k:k + PART] for k in range(0, len(text), PART)}
     return packed, parts
@@ -270,10 +270,10 @@ def client_line(game: pathlib.Path | None) -> str:
 def community_market(game: pathlib.Path | None) -> bool:
     """Whether the client takes part in the community exchange: WoW Forever, and Retail when its
     region is known (each region is a market of its own). Classic and the rest do not."""
-    return ffscan.market_of(client_line(game)) is not None
+    return acxscan.market_of(client_line(game)) is not None
 
 
-def issue_body(scan: ffscan.RawScan, digest: str, gist_id: str, client: str = "") -> str:
+def issue_body(scan: acxscan.RawScan, digest: str, gist_id: str, client: str = "") -> str:
     when = time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(scan.at))
     return (f"A full auction house scan shared by Auction Codex Sync. It is checked, archived and this issue is "
             f"closed automatically.\n\n"
@@ -303,8 +303,8 @@ def shareable_scans(game: pathlib.Path, state: dict, paths=None):
     done = set(state.setdefault("uploaded", []))
     for path in saved_variable_files(game) if paths is None else paths:
         try:
-            scans = ffscan.scans_from_saved_variables(raw_section(path), skip=done, parse=False)
-        except (ffscan.LuaError, ValueError, OSError) as exc:
+            scans = acxscan.scans_from_saved_variables(raw_section(path), skip=done, parse=False)
+        except (acxscan.LuaError, ValueError, OSError) as exc:
             log(f"Cannot read {path}: {exc}")
             continue
         # One scan's rows at a time: all eight parsed at once took 650 MB.
@@ -314,9 +314,9 @@ def shareable_scans(game: pathlib.Path, state: dict, paths=None):
             if ident in done:
                 continue
             if not scan.rows and scan.text:
-                scan.rows = ffscan.parse_rows(scan.text)
+                scan.rows = acxscan.parse_rows(scan.text)
             when = time.strftime("%d.%m %H:%M", time.localtime(scan.at))
-            why = ffscan.check(scan, time.time())
+            why = acxscan.check(scan, time.time())
             if why:
                 rejected = state.setdefault("rejected", {})
                 if rejected.get(ident) != why:
@@ -427,7 +427,7 @@ def follow_uploads(hub: GitHub, state: dict) -> None:
     state["pending"] = waiting
 
 
-# --- Download --------------------------------------------------------------------------------------
+# Download
 
 SCOPE_KEY = re.compile(rb'\["([^"\]]+-(?:Alliance|Horde|Neutral|Server))"\]\s*=\s*\{')
 _SCOPES: dict[str, tuple] = {}  # path: ((mtime_ns, size), scopes): the file is read again only when it changes
@@ -500,7 +500,7 @@ def download_shared(game: pathlib.Path, repo: str, uploaded: list[str] | None = 
     when the community price is not reliable yet, reason; such a market's summaries are withheld."""
     texts = []
     mine = set(uploaded or [])
-    market = ffscan.market_of(client_line(game)) or ""
+    market = acxscan.market_of(client_line(game)) or ""
     status = fetch_status(repo, market)
     markets = (status or {}).get("markets", {})
     for_addon = {}
@@ -548,17 +548,17 @@ def download_shared(game: pathlib.Path, repo: str, uploaded: list[str] | None = 
     folder = addons / "AuctionCodex_Shared"
     folder.mkdir(parents=True, exist_ok=True)
     remove_old_shared(addons)
-    (folder / "AuctionCodex_Shared.toc").write_text(ffscan.SHARED_TOC, encoding="utf-8")
+    (folder / "AuctionCodex_Shared.toc").write_text(acxscan.SHARED_TOC, encoding="utf-8")
     if not (folder / "Plans.lua").exists():  # the toc names it; the site link fills it
         (folder / "Plans.lua").write_text(site_link.plans_file([], int(time.time())), encoding="utf-8")
     tmp = folder / "Data.lua.tmp"
-    tmp.write_text(ffscan.lua_data_file(texts, time.time(), uploaded, for_addon or None, LATEST.get(str(game))),
+    tmp.write_text(acxscan.lua_data_file(texts, time.time(), uploaded, for_addon or None, LATEST.get(str(game))),
                    encoding="utf-8")
     shutil.move(str(tmp), str(folder / "Data.lua"))
     return len(texts)
 
 
-# --- Addon updates ---------------------------------------------------------------------------------
+# Addon updates
 
 def addon_settings(config: dict) -> tuple[bool, bool]:
     """(install updates automatically, beta tester as chosen; addon_update.channel adds the
@@ -634,7 +634,7 @@ def addon_pass(game: pathlib.Path, config: dict, install: bool | None = None) ->
     return status
 
 
-# --- Main loop -------------------------------------------------------------------------------------
+# Main loop
 
 class SyncError(RuntimeError):
     pass

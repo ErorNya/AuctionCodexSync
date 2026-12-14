@@ -5,7 +5,7 @@ import pathlib
 import unittest
 from unittest.mock import patch
 
-import ffscan
+import acxscan
 import auctioncodex_sync as helper
 import single_instance
 import sync_gui
@@ -49,7 +49,7 @@ class ReadingTests(unittest.TestCase):
     def test_strings_keep_every_escape(self):
         for lua, text in ((r'"a\nb"', 'a\nb'), (r'"a\\n"', 'a\\n'), (r'"say \"hi\""', 'say "hi"'),
                           (r'"end\\"', 'end\\'), (r"'it\'s\t'", "it's\t"), (r'"\65\n"', 'A\n')):
-            self.assertEqual(ffscan.lua_assignment('X = ' + lua, 'X'), text, lua)
+            self.assertEqual(acxscan.lua_assignment('X = ' + lua, 'X'), text, lua)
 
     def test_houses_are_found_across_pieces(self):
         data = b''.join(b'["R%d-Alliance"] = {\n},\n' % i for i in range(50))

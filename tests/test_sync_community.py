@@ -12,7 +12,7 @@ import unittest
 import urllib.error
 from unittest.mock import patch
 
-import ffscan
+import acxscan
 import auctioncodex_sync as helper
 
 
@@ -93,8 +93,8 @@ class UploadedTests(unittest.TestCase):
 class DownloadReportTests(unittest.TestCase):
     def test_each_auction_house_reports_its_community_scans(self):
         mine, other = 1_700_000_000, 1_700_003_600
-        body = '\n'.join([ffscan.encode_summary('Realm-Horde', mine, {'1': (10, 9, 2)}),
-                          ffscan.encode_summary('Realm-Horde', other, {'1': (12, 9, 2)})])
+        body = '\n'.join([acxscan.encode_summary('Realm-Horde', mine, {'1': (10, 9, 2)}),
+                          acxscan.encode_summary('Realm-Horde', other, {'1': (12, 9, 2)})])
 
         def urlopen(req, timeout=None):
             if 'Empty' in req.full_url:

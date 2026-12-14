@@ -19,7 +19,7 @@ from test_addon import SETUP, run
 from test_sync import FakeHub, make_scan, market
 
 import aggregate
-import ffscan
+import acxscan
 import auctioncodex_sync as helper
 
 
@@ -125,7 +125,7 @@ class PipelineTests(unittest.TestCase):
         hub = ArchiveHub()
         moved = make_scan(self.now - 60, market())
         moved.faction = 'Horde'  # header says Horde, the auction house Alliance
-        moved.seal = ffscan.compute_seal(moved)
+        moved.seal = acxscan.compute_seal(moved)
         hub.add_upload(moved, 'Owner', 1)
         hub.add_upload(make_scan(self.now - 900, market()), 'Owner', 2)
         hub.issues[-1]['body'] = hub.issues[-1]['body'].replace('scope: Realm-Alliance', 'scope: Realm-Horde')
@@ -243,7 +243,7 @@ class HelperStatusTests(unittest.TestCase):
                             'uploaders': 3},
             'Realm-Alliance': {'reliable': False, 'published_at': at + 200, 'latest_published': at,
                                'reason': 'only 1 published scan in the last 7 days, 2 needed'}}}
-        summary = ffscan.encode_summary('Realm-Horde', at, {'1': (10, 9, 2)})
+        summary = acxscan.encode_summary('Realm-Horde', at, {'1': (10, 9, 2)})
         count, report, data = self.download(status, summary)
         self.assertEqual(count, 1)
         self.assertEqual(report['Realm-Alliance']['scans'], 0)
@@ -261,7 +261,7 @@ class HelperStatusTests(unittest.TestCase):
         def urlopen(req, timeout=None):
             if req.full_url.endswith('/status.json'):
                 raise helper.urllib.error.HTTPError(req.full_url, 404, 'Not Found', {}, None)
-            return Answer(ffscan.encode_summary('Realm-Horde', 1_700_000_000, {'1': (10, 9, 2)}).encode())
+            return Answer(acxscan.encode_summary('Realm-Horde', 1_700_000_000, {'1': (10, 9, 2)}).encode())
 
         with tempfile.TemporaryDirectory() as tmp, \
                 patch.object(helper, 'my_scopes', return_value={'Realm-Horde'}), \
@@ -277,7 +277,7 @@ class HelperStatusTests(unittest.TestCase):
             asked.append(req.full_url)
             if req.full_url.endswith('/status.json'):
                 raise helper.urllib.error.HTTPError(req.full_url, 404, 'Not Found', {}, None)
-            return Answer(ffscan.encode_summary('Silvermoon-Server', 1_700_000_000, {'1': (10, 9, 2)}).encode())
+            return Answer(acxscan.encode_summary('Silvermoon-Server', 1_700_000_000, {'1': (10, 9, 2)}).encode())
 
         with tempfile.TemporaryDirectory() as tmp, \
                 patch.object(helper, 'client_line', return_value='wow 12.1.5.70961 eu'), \
@@ -289,7 +289,7 @@ class HelperStatusTests(unittest.TestCase):
 
     def test_the_issue_names_the_client(self):
         scan = make_scan(1_700_000_000, market())
-        packed = gzip.compress(ffscan.encode_raw(scan).encode(), mtime=0)
+        packed = gzip.compress(acxscan.encode_raw(scan).encode(), mtime=0)
         body = helper.issue_body(scan, hashlib.sha256(packed).hexdigest(), 'a' * 20, 'wowf 1.60.1.70938')
         self.assertEqual(aggregate.parse_issue(body)['client'], 'wowf 1.60.1.70938')
 
@@ -325,7 +325,7 @@ local scope = F.Engine.scope()
         assert(not UI.shareStatus:find('Add yours', 1, true), 'already sharing: no invitation')''')
 
     def test_only_own_scans_give_no_community_price(self):
-        line = ffscan.encode_summary('Realm-Alliance', 1_700_000_000, {'i:2589': (10, 9, 2)})
+        line = acxscan.encode_summary('Realm-Alliance', 1_700_000_000, {'i:2589': (10, 9, 2)})
         run(self.BASE + f'''AuctionCodexShared = {{ generated = now - 60, scans = {{ [[{line}]] }},
             uploaded = {{ [scope .. '@1700000000'] = true }} }}
         R.importCommunity()
@@ -339,7 +339,7 @@ local scope = F.Engine.scope()
         # After Reset all data the history has today alone; the helper brings back the player's
         # own scans of the days before: they are the player's prices, not the community's.
         day = 86400
-        lines = [ffscan.encode_summary('Realm-Alliance', 1_800_000_000 - k * day, {'i:2589': (100 + k, 90, 20)})
+        lines = [acxscan.encode_summary('Realm-Alliance', 1_800_000_000 - k * day, {'i:2589': (100 + k, 90, 20)})
                  for k in (1, 2, 3)]
         scans = ' '.join(f'[[{x}]],' for x in lines)
         uploaded = ' '.join(f"[scope .. '@{1_800_000_000 - k * day}'] = true," for k in (1, 2, 3))

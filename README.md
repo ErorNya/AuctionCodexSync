@@ -23,7 +23,7 @@ exe from this repository at the same tag.
 |---|---|
 | `auctioncodex_sync.py` | Transfer engine, retry state and the command-line entry point |
 | `sync_gui.py`, `smooth.py`, `tray.py` | The window, its drawing, the tray icon |
-| `ffscan.py` | Formats: SavedVariables reader, FFR1 full scans, the seal, the checks, FF1 summaries, `Data.lua` |
+| `acxscan.py` | Formats: SavedVariables reader, FFR1 full scans, the seal, the checks, FF1 summaries, `Data.lua` |
 | `game_location.py` | Finding and checking the WoW Forever installation |
 | `addon_update.py`, `self_update.py` | Addon updates from GitHub releases; updating the helper itself |
 | `github_login.py` | GitHub device-flow sign-in, token kept encrypted for the Windows user |

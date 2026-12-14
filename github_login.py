@@ -99,7 +99,7 @@ def whoami(token: str, agent: str = "AuctionCodexSync") -> str:
         return json.loads(resp.read().decode("utf-8")).get("login", "")
 
 
-# --- Keeping the token -----------------------------------------------------------------------------
+# Keeping the token
 
 def _dpapi(data: bytes, protect: bool) -> bytes:
     import ctypes

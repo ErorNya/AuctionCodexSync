@@ -6,7 +6,7 @@ every such issue this script:
 
 1. reads the gist, which must belong to the author of the issue, and compares its bytes with the
    SHA-256 written in the issue;
-2. checks the scan again (`ffscan.check`): format, age, plausible values and the seal, the checksum
+2. checks the scan again (`acxscan.check`): format, age, plausible values and the seal, the checksum
    the addon computed while it read the scan, so a scan changed afterwards is refused;
 3. applies the uploader limits (banned uploaders, new GitHub accounts, too many uploads);
 4. archives the file unchanged in the release `raw-YYYY-MM-DD` of its day (UTC);
@@ -72,8 +72,8 @@ import zlib
 from collections import Counter
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
-import ffscan  # noqa: E402
-from ffscan import scope_file  # noqa: E402
+import acxscan  # noqa: E402
+from acxscan import scope_file  # noqa: E402
 
 API = "https://api.github.com"
 GIST_RAW = "https://gist.githubusercontent.com/"
@@ -94,7 +94,7 @@ HISTORY_MIN_ITEMS = 20  # items in common needed to judge a whole scan
 HISTORY_MAX_OFF = 0.25  # share of out-of-line items that disputes a whole scan
 PRODUCT = "wowf"  # WoW Forever, the market at the top of shared/
 RETAIL = "wow"  # WoW Retail: shared/retail-<region>/, one market per region
-FRESH = ffscan.MAX_AGE  # published scans older than this give no community price
+FRESH = acxscan.MAX_AGE  # published scans older than this give no community price
 MIN_OBSERVATIONS = 2  # published scans (server snapshots) within FRESH needed for a price
 STATUS_FORMAT = 1
 
@@ -224,7 +224,7 @@ class DryHub(Hub):
         self.skipped.append(f"close #{number}")
 
 
-# --- Registry ------------------------------------------------------------------------------------
+# Registry
 
 def load_registry(data: pathlib.Path) -> list[dict]:
     path = data / "registry" / "scans.jsonl"
@@ -247,7 +247,7 @@ def load_uploaders(data: pathlib.Path) -> dict:
             "banned": [u.lower() for u in value.get("banned", [])]}
 
 
-# --- Uploads -------------------------------------------------------------------------------------
+# Uploads
 
 def parse_issue(body: str) -> dict:
     fields = dict(re.findall(r"^(scope|time|auctions|seal|sha256|gist|helper|client): *(.+?) *$", body or "",
@@ -300,7 +300,7 @@ def market_folder(shared: pathlib.Path, space: str) -> pathlib.Path:
     return shared / space if space else shared
 
 
-def archive_name(scan: ffscan.RawScan, uploader: str, space: str = "") -> str:
+def archive_name(scan: acxscan.RawScan, uploader: str, space: str = "") -> str:
     prefix = f"{space}_" if space else ""
     return f"{prefix}{safe(scan.realm)}_{safe(scan.faction)}_{scan.at}_{safe(uploader)}.ffr.gz"
 
@@ -312,8 +312,8 @@ def archived_market(name: str) -> str:
 
 
 def client_market(fields: dict) -> str:
-    """The market the issue's client line names (ffscan.market_of); ValueError for another game."""
-    space = ffscan.market_of(fields.get("client") or "")
+    """The market the issue's client line names (acxscan.market_of); ValueError for another game."""
+    space = acxscan.market_of(fields.get("client") or "")
     if space is None:
         product = (fields.get("client") or "").split(" ")[0]
         if product == RETAIL:
@@ -322,7 +322,7 @@ def client_market(fields: dict) -> str:
     return space
 
 
-def market_problem(scan: ffscan.RawScan, fields: dict, entries: list[dict], space: str = "") -> str | None:
+def market_problem(scan: acxscan.RawScan, fields: dict, entries: list[dict], space: str = "") -> str | None:
     """Why the scan cannot be filed under its market, or None. The market is the auction house
     "<realm>-<faction>" of WoW Forever, or "<realm>-Server" of a Retail region (`space`); the issue,
     the file's header and the summary file must agree."""
@@ -341,7 +341,7 @@ def market_problem(scan: ffscan.RawScan, fields: dict, entries: list[dict], spac
     return None
 
 
-def limits(entries: list[dict], uploader: str, scan: ffscan.RawScan, digest: str, now: float,
+def limits(entries: list[dict], uploader: str, scan: acxscan.RawScan, digest: str, now: float,
            space: str = "") -> str | None:
     mine = [e for e in entries if e["uploader"].lower() == uploader.lower()]
     house = [e for e in entries if market(e) == space and e["scope"] == scan.scope]
@@ -366,7 +366,7 @@ def unpack(packed: bytes) -> bytes:
     return data
 
 
-def accept_upload(hub: Hub, issue: dict, entries: list[dict], uploaders: dict, now: float) -> tuple[dict, ffscan.RawScan]:
+def accept_upload(hub: Hub, issue: dict, entries: list[dict], uploaders: dict, now: float) -> tuple[dict, acxscan.RawScan]:
     """Checks one upload issue and archives the scan; raises ValueError with the reason to refuse."""
     author = issue["user"]["login"]
     if author.lower() in uploaders["banned"]:
@@ -380,11 +380,11 @@ def accept_upload(hub: Hub, issue: dict, entries: list[dict], uploaders: dict, n
     if digest != fields["sha256"]:
         raise ValueError("the gist does not match the SHA-256 in the issue (it was changed)")
     try:
-        scan = ffscan.decode_raw(unpack(packed).decode("utf-8"))
+        scan = acxscan.decode_raw(unpack(packed).decode("utf-8"))
     except (OSError, EOFError, UnicodeDecodeError, zlib.error) as exc:
         raise ValueError("the file is not a gzip-compressed scan") from exc
     space = client_market(fields)
-    why = (ffscan.check(scan, now) or market_problem(scan, fields, entries, space)
+    why = (acxscan.check(scan, now) or market_problem(scan, fields, entries, space)
            or limits(entries, author, scan, digest, now, space))
     if why:
         raise ValueError(why)
@@ -395,7 +395,7 @@ def accept_upload(hub: Hub, issue: dict, entries: list[dict], uploaders: dict, n
     return entry, scan
 
 
-def archive_scan(hub, scan: ffscan.RawScan, packed: bytes, digest: str, uploader: str, now: float,
+def archive_scan(hub, scan: acxscan.RawScan, packed: bytes, digest: str, uploader: str, now: float,
                  status: str, space: str = "") -> dict:
     day = time.strftime("%Y-%m-%d", time.gmtime(scan.at))
     tag = f"raw-{day}"
@@ -413,9 +413,9 @@ def archive_scan(hub, scan: ffscan.RawScan, packed: bytes, digest: str, uploader
 
 
 
-# --- Confirmation ---------------------------------------------------------------------------------
+# Confirmation
 
-def lots(scan: ffscan.RawScan) -> Counter:
+def lots(scan: acxscan.RawScan) -> Counter:
     return Counter((r.item, r.count, r.buyout, r.name) for r in scan.rows if r is not None and r.buyout > 0)
 
 
@@ -424,10 +424,10 @@ def overlap(a: Counter, b: Counter) -> float:
     return sum((a & b).values()) / smaller if smaller else 0.0
 
 
-def agreeing_items(scan: ffscan.RawScan, peer: ffscan.RawScan) -> set[str]:
+def agreeing_items(scan: acxscan.RawScan, peer: acxscan.RawScan) -> set[str]:
     """Items of `scan` the peer scan backs: their usual prices agree, or the cheap lots that set the
     usual price are listed in the peer scan too."""
-    mine, theirs = ffscan.summarize(scan), ffscan.summarize(peer)
+    mine, theirs = acxscan.summarize(scan), acxscan.summarize(peer)
     peer_lots = lots(peer)
     by_key: dict[str, list] = {}
     for r in scan.rows:
@@ -514,16 +514,16 @@ def add_summary(shared: pathlib.Path, scope: str, at: int, items: dict) -> bool:
             entries.append((int(m.group(1), 36), line))
     if any(abs(t - at) < 120 for t, _ in entries):
         return False  # the same server scan, read by another player
-    entries.append((at, ffscan.encode_summary(scope, at, items)))
+    entries.append((at, acxscan.encode_summary(scope, at, items)))
     entries.sort(key=lambda e: e[0], reverse=True)
     path.parent.mkdir(parents=True, exist_ok=True)  # a Retail region's folder, on its first scan
     path.write_text("\n".join(text for _, text in entries[:KEEP]) + "\n", encoding="utf-8")
     return True
 
 
-def publish(shared: pathlib.Path, entry: dict, scan: ffscan.RawScan, keys: set[str] | None) -> bool:
+def publish(shared: pathlib.Path, entry: dict, scan: acxscan.RawScan, keys: set[str] | None) -> bool:
     """Adds the scan's summary (only `keys` when given); True when the summary file changed."""
-    items = ffscan.summarize(scan)
+    items = acxscan.summarize(scan)
     if keys is not None:
         items = {k: v for k, v in items.items() if k in keys}
     entry["items"] = len(items)
@@ -554,7 +554,7 @@ def confirm_pending(entries: list[dict], load, shared: pathlib.Path, now: float,
                 keys |= agreeing_items(scan, other)
         if entry["peers"]:
             history = community_history(market_folder(shared, market(entry)), entry["scope"], entry["at"])
-            compared, off = out_of_line(ffscan.summarize(scan), history)
+            compared, off = out_of_line(acxscan.summarize(scan), history)
             entry["history"] = {"compared": compared, "off": len(off)}
             if compared >= HISTORY_MIN_ITEMS and len(off) > HISTORY_MAX_OFF * compared:
                 entry["status"] = "disputed"
@@ -604,14 +604,14 @@ def reconcile_archive(hub, entries: list[dict], uploaders: dict, shared: pathlib
                 continue
             packed = hub.asset_bytes(asset)
             try:
-                scan = ffscan.decode_raw(gzip.decompress(packed).decode("utf-8"))
+                scan = acxscan.decode_raw(gzip.decompress(packed).decode("utf-8"))
             except (OSError, EOFError, UnicodeDecodeError, zlib.error, ValueError) as exc:
                 report.append(f"archive {tag}/{name} unreadable: {exc}")
                 continue
             digest = hashlib.sha256(packed).hexdigest()
             # It was accepted when it arrived: only its age is not held against it now.
             space = archived_market(name)
-            why = (ffscan.check(scan, scan.at + 60) or market_problem(scan, {}, entries, space)
+            why = (acxscan.check(scan, scan.at + 60) or market_problem(scan, {}, entries, space)
                    or (None if archive_name(scan, uploader, space) == name else "its name does not match the scan"))
             if not why and any(e["sha256"] == digest or (market(e) == space and e["scope"] == scan.scope
                                                           and e["at"] == scan.at
@@ -709,7 +709,7 @@ def process(hub, data: pathlib.Path, now: float, defer_completion: bool = False)
     shared = data / "shared"
     shared.mkdir(parents=True, exist_ok=True)
     entries, uploaders = load_registry(data), load_uploaders(data)
-    loaded: dict[str, ffscan.RawScan] = {}
+    loaded: dict[str, acxscan.RawScan] = {}
     report = []
     accepted = []
     published: dict[tuple[str, str], int] = {}  # (market, scope)
@@ -718,7 +718,7 @@ def process(hub, data: pathlib.Path, now: float, defer_completion: bool = False)
     def load(entry):
         if entry["name"] not in loaded:
             packed = hub.download_archived(entry["archive"], entry["name"])
-            loaded[entry["name"]] = ffscan.decode_raw(gzip.decompress(packed).decode("utf-8"))
+            loaded[entry["name"]] = acxscan.decode_raw(gzip.decompress(packed).decode("utf-8"))
         return loaded[entry["name"]]
 
     for issue in hub.scan_issues():
@@ -737,7 +737,7 @@ def process(hub, data: pathlib.Path, now: float, defer_completion: bool = False)
                     continue
             reason = str(exc) if isinstance(exc, ValueError) else "GitHub could not be read for 24 hours"
             report.append(f"refused #{number}: {reason}")
-            hub.comment(number, f"❌ The scan was refused: {reason}.")
+            hub.comment(number, f"The scan was refused: {reason}.")
             hub.close(number, completed=False)
             continue
         entries.append(entry)
@@ -772,7 +772,7 @@ def acknowledge_entries(hub, entries: list[dict]) -> list[str]:
         number = entry["issue"]
         status = STATUS_TEXT.get(entry["status"], f"Current status: {entry['status']}.")
         try:
-            hub.comment(number, f"✅ Archived unchanged as `{entry['name']}` in "
+            hub.comment(number, f"Archived unchanged as `{entry['name']}` in "
                                 f"[{entry['archive']}](https://github.com/{hub.repo}/releases/tag/{entry['archive']}): "
                                 f"{entry['auctions']} auctions. {status}")
             hub.close(number, completed=True)

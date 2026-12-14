@@ -65,7 +65,7 @@ class GameLocationTests(unittest.TestCase):
         self.assertEqual(helper.profiles.client_info(game)['product'], 'wowf')
         self.assertEqual(helper.client_line(retail), 'wow 12.0.5.64000 eu')
         self.assertEqual(helper.client_line(game), 'wowf 1.60.1.70938')
-        self.assertEqual(helper.ffscan.market_of(helper.client_line(retail)), 'retail-eu')
+        self.assertEqual(helper.acxscan.market_of(helper.client_line(retail)), 'retail-eu')
         self.assertTrue(helper.community_market(game))
         self.assertTrue(helper.community_market(retail))
 
@@ -136,7 +136,7 @@ class UploadRetryTests(unittest.TestCase):
 
     def upload(self):
         with patch.object(helper, 'saved_variable_files', return_value=[self.saved]), \
-             patch.object(helper.ffscan, 'scans_from_saved_variables', return_value=[self.scan]), \
+             patch.object(helper.acxscan, 'scans_from_saved_variables', return_value=[self.scan]), \
              patch.object(helper, 'log'):
             helper.upload_new_scans(self.game, self.hub, self.state)
 
@@ -151,7 +151,7 @@ class UploadRetryTests(unittest.TestCase):
         self.assertEqual(len(self.state['pending']), 1)
 
     def test_invalid_scan_is_rejected_without_uploaded_acknowledgement(self):
-        with patch.object(helper.ffscan, 'check', return_value='bad seal'):
+        with patch.object(helper.acxscan, 'check', return_value='bad seal'):
             self.upload()
         self.assertEqual(self.state.get('uploaded', []), [])
         self.hub.create_gist.assert_not_called()
@@ -163,7 +163,7 @@ class UploadRetryTests(unittest.TestCase):
     def test_duplicate_saved_scans_are_uploaded_only_once_in_one_pass(self):
         scan = {'scope': self.scan.scope, 'at': self.scan.at, 'realm': self.scan.realm,
                 'faction': self.scan.faction, 'addon': self.scan.addon, 'count': len(self.scan.rows),
-                'seal': self.scan.seal, 'rows': helper.ffscan.rows_text(self.scan)}
+                'seal': self.scan.seal, 'rows': helper.acxscan.rows_text(self.scan)}
         text = 'AuctionCodexRaw = ' + lua_literal({'scans': [scan]})
         second = self.game/'SecondAccount.lua'
         for path in (self.saved, second):
@@ -182,13 +182,13 @@ class UploadRetryTests(unittest.TestCase):
 class ParserWorkTests(unittest.TestCase):
     def test_truncated_tables_and_strings_raise_lua_error(self):
         for text in ('A = {', 'A = { x=1,', 'A = {[1', 'A = {[1]', 'A = "abc' + chr(92)):
-            with self.subTest(text=text), self.assertRaises(helper.ffscan.LuaError):
-                helper.ffscan.lua_assignments(text)
+            with self.subTest(text=text), self.assertRaises(helper.acxscan.LuaError):
+                helper.acxscan.lua_assignments(text)
 
     def test_invalid_table_keys_raise_lua_error(self):
         for text in ('A = {[{}] = 1}', 'A = {[nil] = 1}'):
-            with self.subTest(text=text), self.assertRaises(helper.ffscan.LuaError):
-                helper.ffscan.lua_assignments(text)
+            with self.subTest(text=text), self.assertRaises(helper.acxscan.LuaError):
+                helper.acxscan.lua_assignments(text)
 
     def test_reader_does_not_copy_the_remaining_file_for_every_table_key(self):
         class Text(str):
@@ -201,7 +201,7 @@ class ParserWorkTests(unittest.TestCase):
                 return value
 
         text = Text('Data = {' + ','.join(f'["item{i}"] = {i}' for i in range(1000)) + '}')
-        data = helper.ffscan.lua_assignments(text)
+        data = helper.acxscan.lua_assignments(text)
         self.assertEqual(data['Data']['item999'], 999)
         self.assertLess(text.copied, len(text)*3, 'parsing keys made quadratic suffix copies')
 

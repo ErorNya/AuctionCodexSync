@@ -40,7 +40,7 @@ def main():
     command.append(str(ROOT/'auctioncodex_sync.py'))
     subprocess.run(command, cwd=ROOT, check=True)
     executable = output/'AuctionCodexSync.exe'
-    with tempfile.TemporaryDirectory(prefix='ff-helper-check-') as folder:
+    with tempfile.TemporaryDirectory(prefix='acx-helper-check-') as folder:
         report = pathlib.Path(folder)/'runtime.json'
         subprocess.run([str(executable), '--self-test', '--self-test-report', str(report)],
                        check=True, timeout=45, creationflags=subprocess.CREATE_NO_WINDOW)
