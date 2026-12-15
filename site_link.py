@@ -10,6 +10,7 @@ With the token, each pass of the helper:
 - writes the player's plans from the site into AuctionCodex_Shared/Plans.lua, which the addon reads
   as AuctionCodexPlans;
 - sends the addon's journal (buys, posts, sales) back, so the site's Desk can say what to do next.
+- when the account opts in, sends active buyouts to the private listing endpoint.
 
 Characters are sent as a number made from the character's name and a secret that never leaves this
 computer: the site can tell one character from another but not who they are.
@@ -17,6 +18,7 @@ computer: the site can tell one character from another but not who they are.
 
 from __future__ import annotations
 
+from collections import Counter
 import hashlib
 import hmac
 import json
@@ -37,6 +39,7 @@ TOKEN_FILE = "site-token.bin"
 SECRET_FILE = "site-secret.txt"
 PACKS = "site-packs"
 UPLOAD = 2000  # journal entries a request; the site takes up to 5000
+JOURNAL_VERSION = 2  # Re-read the saved journal once to recover previously collapsed same-second fills.
 KINDS = ("buy", "sell", "post", "vendor", "expired", "cancel", "return")
 
 # The site's house ids (site/export.py): ruleset -> Alliance, Horde, Neutral.
@@ -178,35 +181,60 @@ def house_of(scope: str) -> tuple[str, int] | None:
 # Prices and plans into the game
 
 def merge_packs(texts: list[str]) -> str:
-    """One Data.lua from the site's packs of several houses. Each pack is the collector's data_file():
-    a header, the `covered` lines, the code that keeps the community scans, then one `kept[...]` line
-    per scan. The neutral house comes in every pack of its rules: each line is taken once."""
+    """Keep the freshest scan, coverage and hourly sales together per house.
+    Faction packs overlap at neutral, and Sync may have one of them cached."""
     if len(texts) == 1:
         return texts[0]
-    head, middle, covered, kept = [], [], [], []
+    head, middle, tail = [], [], []
+    covered, sales, kept = {}, {}, {}
     for n, text in enumerate(texts):
         part = "head"
+        times = {}
         for line in text.splitlines():
             if part == "head":
                 if n == 0:
                     head.append(line)
                 if line == "local covered = {":
                     part = "covered"
-            elif part == "covered":
+            elif part in ("covered", "sales"):
                 if line == "}":
-                    part = "middle"
+                    part = "middle" if part == "covered" else "tail"
                     if n == 0:
-                        middle.append(line)
-                elif line not in covered:
-                    covered.append(line)
-            elif line.startswith("kept[#kept + 1] = "):
-                part = "kept"
-                if line not in kept:
-                    kept.append(line)
+                        (middle if part == "middle" else tail).append(line)
+                    continue
+                entry = re.match(r'\s*\["([^"]+)"\] = ', line)
+                if not entry:
+                    continue
+                scope = entry[1]
+                if part == "covered":
+                    at = times[scope] = int(line[entry.end():].rstrip(","))
+                    if scope not in covered or at > covered[scope][0]:
+                        covered[scope] = at, line
+                        sales.pop(scope, None)
+                        kept.pop(scope, None)
+                elif scope in times and times[scope] == covered[scope][0]:
+                    sales[scope] = line
             elif part == "middle":
                 if n == 0:
                     middle.append(line)
-    return "\n".join(head + covered + middle + kept + ["shared.scans = kept"]) + "\n"
+                if line == "shared.sales = {":
+                    part = "sales"
+            elif line.startswith("kept[#kept + 1] = "):
+                part = "kept"
+                scan = re.match(r'kept\[#kept \+ 1\] = "FF\d+\|([^|]+)\|', line)
+                if scan and scan[1] in times:
+                    if times[scan[1]] == covered[scan[1]][0]:
+                        kept[scan[1]] = line
+                else:
+                    kept[line] = line
+            elif part == "tail" and n == 0:
+                tail.append(line)
+    if covered:
+        newest = max(at for at, _ in covered.values())
+        head = [f"shared.generated = shared.generated or {newest}" if line.startswith("shared.generated = ")
+                else line for line in head]
+    return "\n".join([*head, *(line for _, line in covered.values()), *middle, *sales.values(),
+                      *tail, *kept.values(), "shared.scans = kept", ""])
 
 
 def _lua(value) -> str:
@@ -299,35 +327,88 @@ def read_chars(text: str) -> dict:
 
 
 def journal_entries(chars: dict, key: bytes, sent: dict) -> tuple[list[dict], dict]:
-    """The site's journal rows of entries not sent yet, and the newest time per character after them.
-    An entry without its auction house takes the character's newest house from its buys."""
+    """Return upload rows and a per-character cursor. Only infer a missing house when unambiguous."""
     rows, newest = [], dict(sent)
     for owner, char in chars.items():
         journal = char.get("journal") if isinstance(char, dict) else None
         if not isinstance(journal, (list, dict)) or not isinstance(owner, str):
             continue
         entries = [e for e in (journal.values() if isinstance(journal, dict) else journal) if isinstance(e, dict)]
-        house = None
-        for e in sorted(entries, key=lambda e: e.get("at") or 0):
-            if isinstance(e.get("scope"), str) and site_scope(e["scope"]):
-                house = site_scope(e["scope"])
+        houses = {site_scope(e["scope"]) if isinstance(e["scope"], str) else None
+                  for e in entries if e.get("scope") is not None}
+        house = next(iter(houses)) if len(houses) == 1 else None
+        occurrences = Counter()
         who = char_id(key, owner)
         last = sent.get(owner, 0)
         for e in entries:
             at, kind, item = e.get("at"), e.get("kind"), item_of(e.get("key"))
             if not isinstance(at, (int, float)) or at < last or kind not in KINDS or item is None:
                 continue
-            scope = site_scope(e["scope"]) if isinstance(e.get("scope"), str) else None
-            scope = scope or house
+            raw = e.get("scope")
+            scope = house if raw is None else site_scope(raw) if isinstance(raw, str) else None
             if not scope:
                 continue
             row = {"char": who, "scope": scope, "at": int(at), "kind": kind, "item": item,
                    "units": int(e.get("qty") or 0), "amount": int(e.get("amount") or 0)}
+            # The addon timestamps a batch of fills to the second. Number identical rows before
+            # splitting requests so repeating a batch or the newest second keeps the same identities.
+            identity = (scope, row["at"], kind, item, row["units"], row["amount"])
+            occurrences[identity] += 1
+            row["occurrence"] = occurrences[identity]
             if isinstance(e.get("plan"), (int, float)):
                 row["plan"] = int(e["plan"])
             rows.append(row)
             newest[owner] = max(newest.get(owner, 0), int(at))
     return rows, newest
+
+
+def listing_snapshots(chars, key, now):
+    """Only numeric keys, auction IDs, amounts and timestamps cross this private link."""
+    for owner, char in chars.items():
+        snapshots = char.get("ownedSnapshots") if isinstance(char, dict) else None
+        if not isinstance(owner, str) or not isinstance(snapshots, dict):
+            continue
+        for raw_scope, snap in snapshots.items():
+            scope = site_scope(raw_scope) if isinstance(raw_scope, str) else None
+            if not scope or not isinstance(snap, dict) or not isinstance(snap.get("rows"), (dict, list)):
+                continue
+            at, rev = snap.get("at"), snap.get("revision")
+            if (type(at) is not int or type(rev) is not int or not 0 < rev < 2 ** 52
+                    or not now - 48 * 3600 < at <= now + 300):
+                continue
+            rows, complete = [], snap.get("complete") is True
+            stored = snap["rows"]
+            if isinstance(stored, list) and stored:
+                continue
+            for ident, row in (stored or {}).items():
+                if not isinstance(row, dict) or not re.fullmatch(r"[1-9][0-9]{0,17}", str(ident)):
+                    complete = False
+                    continue
+                item = row.get("key")
+                if not isinstance(item, str) or not re.fullmatch(r"(?:[ci]:[1-9]\d{0,8}|g:[1-9]\d{0,8}:#\d{1,9})", item, re.ASCII):
+                    complete = False
+                    continue
+                if (not all(type(row.get(f)) is int and row[f] > 0 for f in ("price", "qty", "expires"))
+                        or row["price"] >= 10 ** 13 or row["qty"] > 10 ** 7 or row["expires"] > at + 172800):
+                    complete = False
+                    continue
+                if row["expires"] > now:
+                    if len(rows) == 5000:
+                        complete = False
+                        break
+                    rows.append({"auction": int(ident), "key": item, "price": row["price"],
+                                 "qty": row["qty"], "expires": row["expires"]})
+            packet = {"char": char_id(key, owner), "scope": scope, "at": at, "revision": rev,
+                      "complete": complete, "rows": rows}
+            removed = snap.get("removed")
+            if not complete and isinstance(removed, dict):
+                active = {row["auction"] for row in rows}
+                closed = {int(ident) for ident, when in removed.items()
+                          if type(when) is int and now - 172800 < when <= at
+                          and re.fullmatch(r"[1-9][0-9]{0,17}", str(ident))}
+                if closed - active:
+                    packet["removed"] = sorted(closed - active, key=lambda n: (-removed.get(str(n), 0), n))[:5000]
+            yield packet
 
 
 # One pass
@@ -340,17 +421,30 @@ def exchange(game: pathlib.Path, folder: pathlib.Path, site: str, token: str, st
     packs = pathlib.Path(folder) / PACKS
     houses = sorted({h for h in (house_of(s) for s in scopes) if h})
     texts, plans, fresh = [], [], False
+    tracking, generation = False, 0
+    identity = None
     for region, house in houses:
         cached = packs / f"{region}-{house}.lua"
         since = int((link.get("packs") or {}).get(f"{region}-{house}") or 0) if cached.exists() else 0
-        query = urllib.parse.urlencode({"region": region, "house": house, "since": since})
+        previous = cached.read_text(encoding="utf-8") if cached.exists() else None
+        params = {"region": region, "house": house, "since": since}
+        if previous is not None:
+            params["digest"] = hashlib.sha256(previous.encode("utf-8")).hexdigest()
+        query = urllib.parse.urlencode(params)
         feed = _call(site, "/api/sync/feed?" + query, token=token, agent=agent, timeout=120)
+        # Older servers only include the username.
+        account = feed.get("account") or feed.get("user")
+        if identity is not None and account != identity:
+            raise LinkError("The linked account changed while reading auction houses. Try again.")
+        identity = account
+        tracking = feed.get("track_listings") is True
+        generation = feed.get("listing_generation", 0)
         if feed.get("official"):
             _write(cached, feed["official"])
             link.setdefault("packs", {})[f"{region}-{house}"] = int(feed.get("at") or 0)
             fresh = True
-        if cached.exists():
-            texts.append(cached.read_text(encoding="utf-8"))
+        if feed.get("official") or previous:
+            texts.append(feed.get("official") or previous)
         for plan in feed.get("plans") or []:
             plans.append({**plan, "scope": feed.get("scope")})
     if texts and (fresh or link.get("written") != sorted(link.get("packs", {}).items())):
@@ -360,22 +454,45 @@ def exchange(game: pathlib.Path, folder: pathlib.Path, site: str, token: str, st
     write_plans(game, plans, now)
 
     key, sent_total = secret(folder), 0
+    # Store only a local fingerprint. A new destination has never received these saves,
+    # even when both accounts have the same listing consent generation.
+    target = json.dumps([site.rstrip("/"), identity, token if not identity else None]).encode()
+    fingerprint = hmac.new(key, target, hashlib.sha256).hexdigest()
+    if link.get("destination") != fingerprint:
+        for field in ("journal", "read", "listing_read"):
+            link.pop(field, None)
+        link["destination"] = fingerprint
     sent = link.setdefault("journal", {})
+    if not tracking:
+        link.pop("listing_read", None)
     for path in saved_files:
         try:
             stamp = path.stat()
             mark = [stamp.st_mtime_ns, stamp.st_size]
-            if link.get("read", {}).get(str(path)) == mark:
+            checkpoint = link.get("read", {}).get(str(path))
+            journal_done = checkpoint == [*mark, JOURNAL_VERSION]
+            listing_mark = [*mark, generation]
+            listings_due = tracking and link.get("listing_read", {}).get(str(path)) != listing_mark
+            if journal_done and not listings_due:
                 continue
             chars = read_chars(path.read_text(encoding="utf-8", errors="replace"))
         except (OSError, acxscan.LuaError):
             continue
-        rows, newest = journal_entries(chars, key, sent)
-        for n in range(0, len(rows), UPLOAD):
-            _call(site, "/api/sync/journal", {"entries": rows[n:n + UPLOAD]}, token=token, agent=agent, timeout=120)
-        sent.update(newest)
-        sent_total += len(rows)
-        link.setdefault("read", {})[str(path)] = mark
+        if not journal_done:
+            upgrade = isinstance(checkpoint, list) and checkpoint[2:] != [JOURNAL_VERSION]
+            rows, newest = journal_entries(chars, key, {} if upgrade else sent)
+            for n in range(0, len(rows), UPLOAD):
+                _call(site, "/api/sync/journal", {"entries": rows[n:n + UPLOAD]}, token=token, agent=agent, timeout=120)
+            for owner, at in newest.items():
+                sent[owner] = max(sent.get(owner, 0), at)
+            sent_total += len(rows)
+            link.setdefault("read", {})[str(path)] = [*mark, JOURNAL_VERSION]
+        if listings_due:
+            for snapshot in listing_snapshots(chars, key, now):
+                ack = _call(site, "/api/sync/listings", snapshot, token=token, agent=agent, timeout=120)
+                if ack.get("accepted") is not True:
+                    raise LinkError("The site did not accept the listing snapshot.")
+            link.setdefault("listing_read", {})[str(path)] = listing_mark
     link["ok_at"] = now
     link.pop("error", None)
     return {"houses": len(houses), "official": fresh, "plans": len(plans), "sent": sent_total}

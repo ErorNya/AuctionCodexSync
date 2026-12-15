@@ -10,6 +10,25 @@ import sync_gui
 
 
 class GuiStateTests(unittest.TestCase):
+    def test_moved_install_requires_selection_and_explicit_paths_are_never_replaced(self):
+        old = 'Old/_forever_'
+        new = pathlib.Path('New/_forever_')
+        window = SimpleNamespace(args=SimpleNamespace(game=None), config={'game': old}, events=queue.Queue(),
+                                 core=SimpleNamespace(find_game=Mock(side_effect=sync_gui.GameNotFound('Missing'))))
+        with patch.object(sync_gui.threading, 'Thread') as thread, \
+                patch.dict(sync_gui.os.environ, {'ACX_GAME': '', 'FF_GAME': ''}), \
+                patch.object(sync_gui, 'moved_candidates', return_value=[new]) as candidates:
+            thread.side_effect = lambda target, **kw: SimpleNamespace(start=target)
+            sync_gui.SyncWindow.discover(window)
+            kind, error = window.events.get_nowait()
+            self.assertEqual(kind, 'setup')
+            self.assertEqual(error.candidates, [new])
+            self.assertEqual(window.config['game'], old)
+            window.args.game = old
+            sync_gui.SyncWindow.discover(window)
+            self.assertEqual(window.events.get_nowait()[0], 'setup')
+            candidates.assert_called_once_with(old)
+
     def test_existing_download_session_starts_uploading_after_account_arrives(self):
         session = SimpleNamespace(upload=False, last_seen={'save': (1, 1)}, retry_at=100,
                                   refresh_credentials=Mock(), sync=Mock(return_value=0))

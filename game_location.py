@@ -25,6 +25,24 @@ class AmbiguousGame(ValueError):
         super().__init__('Several WoW installations were found. Choose the one you play.')
 
 
+class MovedGame(GameNotFound):
+    def __init__(self, candidates):
+        self.candidates = candidates
+        super().__init__('The saved game folder is missing. Choose its new location.')
+
+
+def nested_locations(games: pathlib.Path) -> list[pathlib.Path]:
+    return [games / edition / 'World of Warcraft' for edition in
+            ('World of Warcraft - Forever', 'WoW Forever', 'World of Warcraft - Midnight')]
+
+
+def moved_candidates(previous) -> list[pathlib.Path]:
+    flavor = pathlib.Path(previous).name.lower()
+    if flavor not in CLIENTS:
+        return []
+    return [p for p in discover_games() if p.name.lower() == flavor]
+
+
 def _products(folder: pathlib.Path) -> set:
     try:
         lines = (folder / '.build.info').read_text(encoding='utf-8-sig').splitlines()
@@ -121,6 +139,7 @@ def common_locations() -> list[pathlib.Path]:
                 drive = f'{chr(65+i)}:\\'
                 if ctypes.windll.kernel32.GetDriveTypeW(drive) not in (2, 3):
                     continue
+                roots.extend(nested_locations(pathlib.Path(drive) / 'Games'))
                 for relative in ('World of Warcraft', 'WOW/World of Warcraft', 'Games/World of Warcraft', 'Games/WoW',
                                  'WoW', 'Battle.net/World of Warcraft', 'Program Files/World of Warcraft',
                                  'Program Files (x86)/World of Warcraft'):

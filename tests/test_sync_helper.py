@@ -113,6 +113,19 @@ class GameLocationTests(unittest.TestCase):
             with self.assertRaises(self.location.GameNotFound):
                 self.location.locate_game(str(self.root/'Missing'))
 
+    def test_nested_installs_are_found_without_offering_a_different_flavor(self):
+        forever = self.game('Games/World of Warcraft - Forever/World of Warcraft')
+        retail = self.client(forever, '_retail_')
+        other = self.game('Games/WoW Forever/World of Warcraft')
+        self.game('Games/World of Warcraft - Backup/World of Warcraft')
+        games = self.location.discover_games(self.location.nested_locations(self.root / 'Games'))
+        self.assertCountEqual(games, (forever, retail, other))
+        with patch.object(self.location, 'discover_games', return_value=games):
+            moved = self.location.moved_candidates(self.root / 'Old' / '_forever_')
+            self.assertCountEqual(moved, (forever, other))
+            self.assertFalse(self.location.moved_candidates(self.root / '_classic_'))
+            self.assertFalse(self.location.moved_candidates(self.root / 'Custom'))
+
     def test_multiple_games_require_a_choice(self):
         games = [self.game('One'), self.game('Two')]
         with patch.object(self.location, 'discover_games', return_value=games):

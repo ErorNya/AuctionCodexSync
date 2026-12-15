@@ -64,6 +64,17 @@ class FollowTests(unittest.TestCase):
         self.assertEqual(state['results']['A-Horde@3']['outcome'], 'waiting')
         self.assertEqual(state['results']['A-Horde@1']['outcome'], 'closed')
 
+    def test_gone_issue_is_closed_but_server_error_is_retried(self):
+        state = {'pending': [{'issue': 1, 'gist': 'g1', 'scan': 'A-Horde@1'},
+                             {'issue': 2, 'gist': 'g2', 'scan': 'A-Horde@2'}]}
+        hub = FakeHub({1: http_error(410), 2: http_error(503)})
+        with patch.object(helper, 'log'):
+            helper.follow_uploads(hub, state)
+        self.assertEqual([item['issue'] for item in state['pending']], [2])
+        self.assertEqual(state['results']['A-Horde@1']['outcome'], 'closed')
+        self.assertNotIn('A-Horde@2', state['results'])
+        self.assertEqual(hub.deleted, [])
+
     def test_a_gist_that_cannot_be_deleted_is_logged_not_raised(self):
         state = {'pending': [{'issue': 1, 'gist': 'g1', 'scan': 'A-Horde@1'}]}
         hub = FakeHub({1: {'state': 'closed'}}, {1: 'Refused: the seal does not match.'},

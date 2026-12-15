@@ -3,6 +3,7 @@
 __import__('_setup')  # this repository and the addon's test helpers on the path
 import pathlib
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
 
@@ -128,6 +129,33 @@ class Files(unittest.TestCase):
         self.assertTrue(merged.rstrip().endswith("shared.scans = kept"))
         self.assertEqual(site_link.merge_packs([a]), a)
 
+    def test_merged_sales_follow_latest_coverage_without_losing_other_houses(self):
+        from lupa import lua51
+        alliance, horde, neutral = "EU Normal-Alliance", "EU Normal-Horde", "EU Normal-Neutral"
+
+        def dated(side, stamp, item, include=True):
+            codes = [f"FF3|{scope}|{acxscan.enc36(stamp)}|{item}" for scope in (side, neutral)]
+            text = pack([(side, stamp), (neutral, stamp)], codes)
+            if include:
+                body = f'    ["{side}"] = "{item},3,a",\n    ["{neutral}"] = "{item},4,k",'
+                text = text.replace("shared.sales = {", "shared.sales = {\n" + body)
+            return text
+
+        a = dated(alliance, 10, "c:1")
+        h = dated(horde, 12, "c:2")
+        for order in ([a, h], [h, a]):
+            lua = lua51.LuaRuntime()
+            lua.execute(site_link.merge_packs(order))
+            shared = lua.globals().AuctionCodexShared
+            self.assertEqual(dict(shared.official.items()), {alliance: 10, horde: 12, neutral: 12})
+            self.assertEqual(dict(shared.sales.items()),
+                             {alliance: "c:1,3,a", horde: "c:2,3,a", neutral: "c:2,4,k"})
+            self.assertCountEqual(list(shared.scans.values()),
+                                  [f"FF3|{alliance}|a|c:1", f"FF3|{neutral}|c|c:2", f"FF3|{horde}|c|c:2"])
+        # Never attach the older source's sales to a newer legacy pack without them.
+        lua.execute(site_link.merge_packs([a, dated(horde, 12, "c:2", include=False)]))
+        self.assertEqual(dict(lua.globals().AuctionCodexShared.sales.items()), {alliance: "c:1,3,a"})
+
     def test_plans_file_reads_back_as_lua(self):
         text = site_link.plans_file([{"id": 7, "title": 'Cloth "run"', "state": "active", "scope": "EU Normal-Alliance",
                                       "items": [{"item": 2589, "action": "buy_and_sell", "quantity": 40,
@@ -154,6 +182,28 @@ class Files(unittest.TestCase):
         again, _ = site_link.journal_entries(chars, b"k" * 32, newest)
         self.assertEqual([r["kind"] for r in again], ["post"])  # the newest second again; the site drops repeats
 
+    def test_journal_never_invents_a_market_for_ambiguous_mail_or_unknown_realms(self):
+        buy = dict(at=100, kind="buy", key="c:7", scope="EU Normal-Alliance", qty=1, amount=10)
+        sale = dict(at=200, kind="sell", key="c:7", qty=1, amount=20)
+        other = dict(buy, at=300, scope="EU Normal-Neutral")
+        for entries in [[buy, sale, other], [other, sale, buy]]:
+            rows, _ = site_link.journal_entries({"a": {"journal": entries}}, b"s", {})
+            self.assertCountEqual([r["scope"] for r in rows], [buy["scope"], other["scope"]])
+        rows, _ = site_link.journal_entries({"a": {"journal": [buy, dict(sale, scope="Unknown-Alliance")]}}, b"s", {})
+        self.assertEqual([r["kind"] for r in rows], ["buy"])
+
+    def test_journal_distinguishes_same_second_events_and_replays_the_same_ordinals(self):
+        sale = dict(at=200, kind="sell", key="c:7", scope="EU Normal-Alliance", qty=1, amount=20)
+        entries = [dict(sale, at=100), sale, dict(sale, scope="EU Normal-Neutral"), dict(sale)]
+        chars = {"a": {"journal": entries}}
+        rows, sent = site_link.journal_entries(chars, b"s", {})
+        self.assertEqual([r["occurrence"] for r in rows], [1, 1, 1, 2])
+        entries.pop(0)
+        entries.append(dict(sale))
+        retry, _ = site_link.journal_entries(chars, b"s", sent)
+        self.assertEqual(retry[:-1], rows[1:])
+        self.assertEqual(retry[-1]["occurrence"], 3)
+
 
 class Exchange(unittest.TestCase):
     def setUp(self):
@@ -173,19 +223,22 @@ class Exchange(unittest.TestCase):
     def site(self, _site, path, body=None, token=None, **_):
         self.calls.append((path, body, token))
         if path.startswith("/api/sync/feed"):
-            since = int(path.rsplit("since=", 1)[1])
-            return {"scope": "EU Normal-Alliance", "at": 50,
+            since = int(path.rsplit("since=", 1)[1].split("&")[0])
+            return {"user": getattr(self, "user", "Alice"), "account": getattr(self, "account", "1:123"),
+                    "scope": "EU Normal-Alliance", "at": 50, "track_listings": getattr(self, "track", False),
                     "official": None if since >= 50 else pack([("EU Normal-Alliance", 50)], ["FF1|x|1|a"]),
                     "plans": [{"id": 7, "title": "Cloth", "state": "active",
                                "items": [{"item": 2589, "action": "buy_and_sell", "quantity": 40, "max_price": 900,
                                           "target": 1500}]}]}
         if path == "/api/sync/journal":
             return {"added": len(body["entries"])}
+        if path == "/api/sync/listings":
+            return {"accepted": self.accept}
         raise AssertionError(path)
 
-    def run_pass(self, state):
+    def run_pass(self, state, site="https://s", token="tok"):
         with patch.object(site_link, "_call", self.site):
-            return site_link.exchange(self.game, self.folder, "https://s", "tok", state, {"EU Normal-Alliance"},
+            return site_link.exchange(self.game, self.folder, site, token, state, {"EU Normal-Alliance"},
                                       [self.saved])
 
     def test_prices_and_plans_come_in_and_the_journal_goes_out_once(self):
@@ -204,9 +257,101 @@ class Exchange(unittest.TestCase):
         self.calls.clear()
         done = self.run_pass(state)
         self.assertEqual(done, {"houses": 1, "official": False, "plans": 1, "sent": 0})
-        self.assertTrue(any("since=50" in path for path, _, _ in self.calls))
+        self.assertTrue(any("since=50&digest=" in path for path, _, _ in self.calls))
         self.assertFalse(any(path == "/api/sync/journal" for path, _, _ in self.calls))
         self.assertIn("Site: prices, plans and journal exchanged", "\n".join(helper.community_status(state)))
+
+    def test_legacy_journal_checkpoint_replays_saved_history_once(self):
+        stamp = self.saved.stat()
+        state = {"site": {"read": {str(self.saved): [stamp.st_mtime_ns, stamp.st_size]},
+                          "journal": {"EU Normal-Lasqa": 200}}}
+        self.assertEqual(self.run_pass(state)["sent"], 2)
+        self.assertEqual(self.run_pass(state)["sent"], 0)
+
+    def test_journal_and_listing_checkpoints_follow_the_linked_account_and_site(self):
+        state = {}
+        self.track = self.accept = True
+        raw = '''["ownedSnapshots"] = {
+["EU Normal-Alliance"] = {["at"] = %d, ["revision"] = 1, ["complete"] = true,
+["rows"] = {["712"] = {["key"]="c:7", ["qty"]=1, ["price"]=55, ["expires"]=%d}}},
+},
+''' % (int(time.time()), int(time.time()) + 800)
+        self.saved.write_text(SAVED.replace('["journal"]', raw + '["journal"]', 1), encoding="utf-8")
+        for self.user, self.account, site in [("Alice", "1:123", "https://s"), ("Bob", "2:124", "https://s"),
+                                              ("Bob", "2:125", "https://s"), ("Bob", "2:125", "https://other")]:
+            with self.subTest(user=self.user, account=self.account, site=site):
+                self.calls.clear()
+                self.assertEqual(self.run_pass(state, site, "first-token")["sent"], 2)
+                self.assertEqual(self.run_pass(state, site, "new-token")["sent"], 0)
+                self.assertEqual([path for path, _, _ in self.calls if "feed?" not in path],
+                                 ["/api/sync/journal", "/api/sync/listings"])
+                for private in (self.user, self.account, "first-token", "new-token"):
+                    self.assertNotIn(private, repr(state))
+
+    def test_private_listing_consent_retry_and_empty_snapshot(self):
+        now = int(time.time())
+        raw = '''["ownedSnapshots"] = {
+["EU Normal-Alliance"] = {
+["at"] = %d, ["revision"] = 1, ["complete"] = true,
+["rows"] = {
+["712"] = {["key"]="g:21:#7", ["name"]="Private", ["qty"]=1, ["price"]=55, ["expires"]=%d},
+},
+},
+},
+''' % (now, now + 800)
+        self.saved.write_text(SAVED.replace('["journal"]', raw + '["journal"]', 1), encoding="utf-8")
+        state = {}
+        self.run_pass(state)
+        def uploads():
+            return [body for path, body, _ in self.calls if path == "/api/sync/listings"]
+        self.assertFalse(uploads())
+        self.track, self.accept = True, False
+        with self.assertRaises(site_link.LinkError):
+            self.run_pass(state)
+        self.accept = True
+        self.assertEqual(self.run_pass(state)["sent"], 0)
+        self.run_pass(state)
+        self.assertEqual(len(uploads()), 2)
+        self.assertEqual(uploads()[0], uploads()[1])
+        self.assertEqual(uploads()[0]["rows"], [dict(auction=712, key="g:21:#7", qty=1, price=55, expires=now + 800)])
+        self.assertNotIn("Lasqa", repr(uploads()))
+        self.track = False
+        self.run_pass(state)
+        self.track = True
+        self.run_pass(state)
+        self.assertEqual(len(uploads()), 3)
+        empty = raw.replace('["revision"] = 1', '["revision"] = 2').split('["712"]')[0] + '},},},\n'
+        self.saved.write_text(SAVED.replace('["journal"]', empty + '["journal"]', 1), encoding="utf-8")
+        self.run_pass(state)
+        self.assertTrue(uploads()[-1]["complete"])
+        self.assertEqual(uploads()[-1]["rows"], [])
+
+    def test_partial_snapshot_sends_only_current_numeric_removed_ids(self):
+        now = int(time.time())
+        snap = dict(at=now, revision=2, complete=False, rows={
+            "7": dict(key="c:7", price=100, qty=4, expires=now + 120)},
+            removed={"12": now, "7": now, "13": now - 172800, "14": now + 1,
+                     "Private": now, "15": True, "16": now - 30})
+        chars = {"private": {"ownedSnapshots": {"EU Normal-Alliance": snap}}}
+        result, = site_link.listing_snapshots(chars, b"k", now)
+        self.assertEqual(result["removed"], [12, 16])
+        self.assertNotIn("Private", repr(result))
+        snap["complete"] = True
+        result, = site_link.listing_snapshots(chars, b"k", now)
+        self.assertNotIn("removed", result)
+
+    def test_malformed_listing_keeps_other_rows_and_cannot_clear_a_house(self):
+        now = int(time.time())
+        row = dict(key="c:7", price=100, qty=4, expires=now + 120)
+        snap = dict(at=now, revision=1, complete=True, rows={
+            "1": row, "2": {**row, "qty": 10 ** 7 + 1}, "3": {**row, "price": 10 ** 13},
+            "4": {**row, "expires": now + 172801}, "5": {**row, "key": "c:7\u0661"}})
+        chars = {"private": {"ownedSnapshots": {"EU Normal-Alliance": snap}}}
+        result, = site_link.listing_snapshots(chars, b"k", now)
+        self.assertEqual(result["rows"], [dict(row, auction=1)])
+        self.assertFalse(result["complete"])
+        snap["revision"] = 0
+        self.assertFalse(list(site_link.listing_snapshots(chars, b"k", now)))
 
     def test_shared_toc_names_the_plans(self):
         self.assertIn("Plans.lua", acxscan.SHARED_TOC)

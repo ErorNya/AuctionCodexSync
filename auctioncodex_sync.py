@@ -58,7 +58,7 @@ import profiles  # noqa: E402
 import self_update  # noqa: E402
 
 # The release this helper ships with; `devflow.py release` writes it with the addon's version.
-VERSION = "3.5.0-beta.1"
+VERSION = "3.6.0-beta.1"
 OLD_NAME = "ForeverFlip"  # the addon's name before Auction Codex
 DEFAULT_REPO = "ErorNya/AuctionCodex-Data"
 ADDON_REPO = "ErorNya/AuctionCodex"
@@ -389,12 +389,10 @@ def remember_outcome(state: dict, ident: str, outcome: str, answer: str) -> None
 
 
 def follow_uploads(hub: GitHub, state: dict) -> None:
-    """Reports what the data repository decided and deletes the gists it has read.
+    """Report each upload independently and delete its gist after the issue closes.
 
-    One upload that cannot be followed no longer stops the others, nor the new uploads after it:
-    an issue that is gone (deleted or moved: 404/410) is dropped, any other failure keeps the
-    upload waiting for the next pass. Before, one such issue failed every pass (follow_uploads
-    runs before upload_new_scans), and no new scan was shared again."""
+    Drop missing issues (404 or 410) and retry other read failures on the next pass.
+    """
     waiting = []
     for item in state.get("pending", []):
         if not item.get("issue"):
@@ -405,15 +403,11 @@ def follow_uploads(hub: GitHub, state: dict) -> None:
                 waiting.append(item)
                 continue
             answer = hub.last_comment(item["issue"]) or issue.get("state_reason") or "closed"
-        except urllib.error.HTTPError as exc:
-            if exc.code in (404, 410):
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            if isinstance(exc, urllib.error.HTTPError) and exc.code in (404, 410):
                 log(f"Scan {item['scan']}: its issue #{item['issue']} is gone; it is not followed any more.")
                 remember_outcome(state, item["scan"], "closed", f"issue #{item['issue']} is gone")
                 continue
-            waiting.append(item)
-            log(f"Scan {item['scan']}: cannot read issue #{item['issue']} now ({describe(exc)}).")
-            continue
-        except (urllib.error.URLError, OSError, ValueError, KeyError, TypeError) as exc:
             waiting.append(item)
             log(f"Scan {item['scan']}: cannot read issue #{item['issue']} now ({describe(exc)}).")
             continue

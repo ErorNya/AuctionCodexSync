@@ -1,5 +1,12 @@
 # Auction Codex Sync
 
+**Testing 0xADb with Auction Codex 0x36b** (both 3.6.0-beta.1). Close the game and exit
+Sync from the tray. Back up the addon folders, saved variables and Sync profile before
+replacing the executable. Use only one copy of Sync. Check the selected game folder,
+update channel and sharing choices before the first sync. Start the game afresh and
+confirm 0x36b with `/acx diag`. To test the private journal, link a test account and
+verify that two passes over the same save show the same totals.
+
 The Windows helper that runs next to the game for the [Auction Codex](https://github.com/ErorNya/AuctionCodex)
 addon, and the aggregator that builds the community price summaries. The game gives addons no network
 access, so this program does the network part:
@@ -9,8 +16,34 @@ access, so this program does the network part:
   [data repository](https://github.com/ErorNya/AuctionCodex-Data). Needs a GitHub sign-in.
 - **Download.** The community summaries of your realms are written into the `AuctionCodex_Shared` addon.
   No account needed.
+- **Linked site account.** Enter Sync's device code on the site to receive plans and official
+  price packs, and upload your private journal. Overlapping packs keep the latest scan and its
+  matching hourly sales for each house, including the neutral house.
+  Journal entries use their recorded auction house. A missing house can be inferred only when
+  the character's saved journal names one supported house and no others. Ambiguous mail and
+  entries from unsupported realms stay local. Identical sales in one second receive separate
+  occurrence numbers within their market, so retries preserve the weekly totals. After upgrading,
+  Sync replays each previously synced file once to recover duplicates still in the addon's last
+  500 entries per character. Older history and previously inferred houses cannot be reconstructed.
+  Linking a different account or site sends it the available journal and, if enabled there, the
+  current listings. Renewing a token for the same account preserves the upload checkpoints.
+  Sync records a local fingerprint of the destination in its state file.
+- **Optional listing alerts.** Enable tracking in the site's profile. After logout or `/reload`,
+  Sync reads the saved buyouts and posts a separate snapshot per character and house to
+  `/api/sync/listings`. The site receives a pseudonymous character number, house, revision, time,
+  completeness flag, auction IDs, numeric variants, unit prices, quantities and expiry times.
+  A complete empty snapshot clears the house for that character. An incomplete one updates observed
+  rows and explicitly removes confirmed cancelled or sold IDs. Unseen rows stay until expiry or a full refresh.
+  Sync retries unacknowledged snapshots independently of the journal. Turning tracking off
+  removes active rows on the site. Re-enabling it refreshes saved listings once, even if Sync was
+  offline for both changes and the game file is unchanged. Private listings, character names, Auctionator prices and
+  TSM data never enter the community repository.
 - **Addon updates.** New Auction Codex releases are installed or announced; beta testers also get
   pre-releases.
+
+If a saved installation moves, the game picker offers detected clients of the same type.
+Choose the new folder before syncing. Sync never switches from Forever to Retail on its own.
+An explicit command-line or environment path takes priority and is never replaced automatically.
 
 Players download `AuctionCodexSync.exe` from the
 [Auction Codex releases](https://github.com/ErorNya/AuctionCodex/releases). Sync and the addon share a
@@ -22,6 +55,7 @@ exe from this repository at the same tag.
 | File | Role |
 |---|---|
 | `auctioncodex_sync.py` | Transfer engine, retry state and the command-line entry point |
+| `site_link.py` | Device linking, official packs, plans, journal and private listing snapshots |
 | `sync_gui.py`, `smooth.py`, `tray.py` | The window, its drawing, the tray icon |
 | `acxscan.py` | Formats: SavedVariables reader, FFR1 full scans, the seal, the checks, FF1 summaries, `Data.lua` |
 | `game_location.py` | Finding and checking the WoW Forever installation |

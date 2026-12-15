@@ -30,7 +30,7 @@ import profiles
 import self_update
 import theme
 import tray
-from game_location import AmbiguousGame, GameNotFound, normalize_game
+from game_location import AmbiguousGame, GameNotFound, MovedGame, moved_candidates, normalize_game
 
 SOURCES = {'helper': '', 'gh': ' (GitHub CLI)', 'environment': ' (ACX_GITHUB_TOKEN)', 'config': ' (config.json)'}
 
@@ -45,7 +45,6 @@ WINDOW_WIDTH = 780  # DIPs: one column of sections, as compact as the content al
 STACK_BELOW = 820  # DIPs: a narrower window puts each section's head above its content
 HEADER_NAME = 'Sync'  # beside the Auction Codex wordmark, which already names the rest
 SUBTITLE = 'Community prices and updates'
-BRAND = 'Auction Codex'
 
 # What the status line shows for each tone: the icon of assets/icons and the token that colours the text.
 TONE_ICONS = {'ok': 'success', 'warn': 'warning', 'error': 'error', 'idle': 'info', 'busy': 'activity'}
@@ -1763,8 +1762,16 @@ class SyncWindow:
     def discover(self):
         def work():
             try:
-                given = self.args.game or os.environ.get('ACX_GAME') or os.environ.get('FF_GAME') or self.config.get('game')
-                self.events.put(('game', self.core.find_game(given)))
+                explicit = self.args.game or os.environ.get('ACX_GAME') or os.environ.get('FF_GAME')
+                given = explicit or self.config.get('game')
+                try:
+                    game = self.core.find_game(given)
+                except GameNotFound:
+                    candidates = moved_candidates(given) if given and not explicit else []
+                    if candidates:
+                        raise MovedGame(candidates)
+                    raise
+                self.events.put(('game', game))
             except (GameNotFound, AmbiguousGame) as error:
                 self.events.put(('setup', error))
             except Exception as error:
@@ -1950,10 +1957,11 @@ class SyncWindow:
                 self.picker.set('Choose the game folder…')
                 self.path_text.set('')
                 self.addon_text.set('Waiting for the game folder')
-                if isinstance(value, AmbiguousGame):
+                if isinstance(value, (AmbiguousGame, MovedGame)):
                     self.candidates = [str(p) for p in value.candidates]
                     self.picker.set('Choose an installation…')
-                    self.path_text.set(f'{len(self.candidates)} installations found')
+                    self.path_text.set('1 installation found' if len(self.candidates) == 1
+                                       else f'{len(self.candidates)} installations found')
             elif kind == 'addon':
                 self.updating = False
                 self.show_addon(value)
