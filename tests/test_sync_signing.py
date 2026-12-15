@@ -68,6 +68,8 @@ class SigningTests(unittest.TestCase):
             self.assertEqual(args[args.index(option) + 1], expected)
 
     def test_verify_only_checks_windows_trust_and_timestamp_before_runtime(self):
+        # Model a Windows runner's short temp alias with a portable noncanonical path.
+        self.exe = self.exe.parent / '..' / self.exe.parent.name / self.exe.name
         with patch.object(sign, 'run') as run, patch.object(sign, 'check_runtime') as runtime, \
                 patch.object(sign, 'sign_copy') as signing:
             digest = sign.process(self.exe, self.tool, verify_only=True, pin=PIN)
@@ -76,7 +78,7 @@ class SigningTests(unittest.TestCase):
         self.assertIn(PIN, first.args[0])
         for arg in ('verify', '/pa', '/all', '/tw'):
             self.assertIn(arg, second.args[0])
-        runtime.assert_called_once_with(self.exe)
+        runtime.assert_called_once_with(self.exe.resolve())
         self.assertEqual(digest, hashlib.sha256(b'local build').hexdigest())
 
     def test_no_execution_after_certificate_or_signature_failure(self):

@@ -53,7 +53,12 @@ jobs:
         shell: bash
         run: python -m pyflakes *.py tests tools
 
-      - name: Run tests
+      - name: Run tests with a virtual display for Tk
+        if: runner.os == 'Linux'
+        run: xvfb-run -a python -m unittest discover -s tests -p "test_*.py"
+
+      - name: Run Windows tests
+        if: runner.os == 'Windows'
         run: python -m unittest discover -s tests -p "test_*.py"
 
       - name: Build and self-test the frozen Windows helper
