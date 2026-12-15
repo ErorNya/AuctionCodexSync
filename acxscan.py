@@ -489,6 +489,20 @@ def encode_summary(scope: str, at: int, items: dict) -> str:
     return f"FF{SUMMARY_VERSION}|{_esc(scope)}|{enc36(at)}|" + ";".join(parts)
 
 
+def summary_time(line: str, scope: str) -> int | None:
+    """Read a nonempty FF1 summary for this exact house, including escaped realm names."""
+    prefix = f"FF{SUMMARY_VERSION}|{_esc(scope)}|"
+    if not line.startswith(prefix):
+        return None
+    end = line.find("|", len(prefix))
+    if end == -1 or end == len(line) - 1:
+        return None
+    stamp = line[len(prefix):end]
+    if not re.fullmatch(r"[0-9a-zA-Z]{1,8}", stamp):
+        return None
+    return int(stamp, 36) or None
+
+
 def lua_string(text: str) -> str:
     """A quoted Lua string."""
     return '"' + text.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n") + '"'

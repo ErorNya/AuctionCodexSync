@@ -21,6 +21,7 @@ from __future__ import annotations
 from collections import Counter
 import hashlib
 import hmac
+import http.client
 import json
 import os
 import pathlib
@@ -118,6 +119,10 @@ def wait_for_token(site: str, device: dict, cancelled=lambda: False, sleep=time.
                 raise LinkError("signing in was cancelled")
             sleep(0.25)
         answer = _call(site, "/api/sync/token", {"device_code": device["device_code"]}, agent=agent)
+        if cancelled():
+            if answer.get("access_token"):
+                _revoke(site, answer["access_token"], agent)
+            raise LinkError("signing in was cancelled")
         if answer.get("access_token"):
             return answer["access_token"]
         error = answer.get("error")
@@ -140,17 +145,48 @@ def load_token(folder: pathlib.Path) -> str | None:
     return github_login.load_token(folder, TOKEN_FILE)
 
 
-def sign_out(folder: pathlib.Path, game: pathlib.Path | None, site: str, agent: str = "AuctionCodexSync") -> None:
-    """Ends the token on the site (when it can be reached), forgets it here, and empties the plans."""
-    token = load_token(folder)
-    if token:
-        try:
-            _call(site, "/api/sync/logout", {}, token=token, agent=agent, timeout=15)
-        except (LinkError, urllib.error.URLError, OSError, ValueError):
-            pass
-    github_login.forget(folder, TOKEN_FILE)
+def _revoke(site: str, token: str, agent: str) -> bool:
+    try:
+        _call(site, "/api/sync/logout", {}, token=token, agent=agent, timeout=15)
+        return True
+    except SignedOut:
+        return True
+    except (LinkError, http.client.HTTPException, urllib.error.URLError, OSError, ValueError):
+        return False
+
+
+def forget_site(folder: pathlib.Path, game: pathlib.Path | None, config: dict | None = None) -> None:
+    """The token belongs to the whole app. Clear its plans in every known installation."""
+    failures = []
+    try:
+        github_login.forget(folder, TOKEN_FILE)
+    except OSError as exc:
+        failures.append(f"Could not remove the local token: {exc}")
+    games = {pathlib.Path(p["game"]) for p in (config or {}).get("installs") or [] if p.get("game")}
     if game:
-        write_plans(game, [], int(time.time()))
+        games.add(game)
+    for install in games:
+        path = install / "Interface/AddOns/AuctionCodex_Shared/Plans.lua"
+        try:
+            if path.is_file():
+                _write(path, plans_file([], int(time.time())))
+        except OSError as exc:
+            failures.append(f"Could not clear plans: {exc}")
+    if failures:
+        raise OSError(" ".join(failures))
+
+
+def sign_out(folder: pathlib.Path, game: pathlib.Path | None, site: str, agent: str = "AuctionCodexSync",
+             config: dict | None = None) -> bool:
+    """Sign out locally even when offline. Report whether the server session ended too."""
+    token = load_token(folder)
+    try:
+        forget_site(folder, game, config)
+    except OSError as exc:
+        if token and not _revoke(site, token, agent):
+            raise OSError(f"{exc}. Revoke the device on the site when back online.") from exc
+        raise
+    return not token or _revoke(site, token, agent)
 
 
 # Houses
@@ -423,6 +459,7 @@ def exchange(game: pathlib.Path, folder: pathlib.Path, site: str, token: str, st
     texts, plans, fresh = [], [], False
     tracking, generation = False, 0
     identity = None
+    written = []
     for region, house in houses:
         cached = packs / f"{region}-{house}.lua"
         since = int((link.get("packs") or {}).get(f"{region}-{house}") or 0) if cached.exists() else 0
@@ -443,16 +480,29 @@ def exchange(game: pathlib.Path, folder: pathlib.Path, site: str, token: str, st
             _write(cached, feed["official"])
             link.setdefault("packs", {})[f"{region}-{house}"] = int(feed.get("at") or 0)
             fresh = True
-        if feed.get("official") or previous:
-            texts.append(feed.get("official") or previous)
+        text = feed.get("official") or previous
+        if text:
+            texts.append(text)
+            # A correction can keep its timestamp. Retry a failed install from the cache.
+            digest = hashlib.sha256(text.encode("utf-8")).hexdigest() if feed.get("official") else params["digest"]
+            written.append([f"{region}-{house}", digest])
         for plan in feed.get("plans") or []:
             plans.append({**plan, "scope": feed.get("scope")})
-    if texts and (fresh or link.get("written") != sorted(link.get("packs", {}).items())):
+    # Use JSON-stable lists and include only the active houses. A missing addon needs
+    # to be rebuilt from the cache even when the server has no newer snapshot.
+    official = game / "Interface" / "AddOns" / "AuctionCodex_Official"
+    if texts and (fresh or link.get("written") != written or not (official / "Data.lua").is_file()
+                  or not (official / "AuctionCodex_Official.toc").is_file()):
         write_official(game, texts)
-        link["written"] = sorted(link.get("packs", {}).items())
+        link["written"] = written
     now = int(time.time())
     write_plans(game, plans, now)
 
+    if not saved_files:
+        # A download-only pass has no authority to alter the next private upload.
+        link.update(ok_at=now, read_only=True)
+        link.pop("error", None)
+        return {"houses": len(houses), "official": fresh, "plans": len(plans), "sent": 0}
     key, sent_total = secret(folder), 0
     # Store only a local fingerprint. A new destination has never received these saves,
     # even when both accounts have the same listing consent generation.
@@ -494,5 +544,6 @@ def exchange(game: pathlib.Path, folder: pathlib.Path, site: str, token: str, st
                     raise LinkError("The site did not accept the listing snapshot.")
             link.setdefault("listing_read", {})[str(path)] = listing_mark
     link["ok_at"] = now
+    link.pop("read_only", None)
     link.pop("error", None)
     return {"houses": len(houses), "official": fresh, "plans": len(plans), "sent": sent_total}

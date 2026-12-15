@@ -530,6 +530,10 @@ class AggregatorTests(unittest.TestCase):
         for k in range(14):
             self.assertTrue(aggregate.add_summary(shared, 'Realm-Alliance', self.now + k * 900, items))
         self.assertFalse(aggregate.add_summary(shared, 'Realm-Alliance', self.now + 13 * 900 + 30, items))
+        # A late upload can be archived without entering the newest twelve.
+        before = self.summary()
+        self.assertFalse(aggregate.add_summary(shared, 'Realm-Alliance', self.now - 900, items))
+        self.assertEqual(self.summary(), before)
         lines = self.summary()
         self.assertEqual(len(lines), aggregate.KEEP)
         self.assertEqual(int(lines[0].split('|')[2], 36), self.now + 13 * 900)

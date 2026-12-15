@@ -79,6 +79,11 @@ class BetaChannelTests(unittest.TestCase):
         self.assertFalse(helper.apply_beta_choice(config, {'beta_auto': True}))
         self.assertFalse(helper.apply_beta_choice({}, {'beta_auto': False}))
 
+    def test_late_beta_check_is_ignored_after_the_player_chose_stable(self):
+        config = {'beta': False, 'beta_by_user': True}
+        self.assertFalse(helper.apply_beta_choice(config, {'beta_auto': True}))
+        self.assertEqual(config, {'beta': False, 'beta_by_user': True})
+
     def test_check_addon_reads_the_toc_and_offers_betas(self):
         with tempfile.TemporaryDirectory() as tmp:
             game = pathlib.Path(tmp)

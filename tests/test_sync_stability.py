@@ -33,6 +33,9 @@ class RetryTests(unittest.TestCase):
     def test_each_failure_waits_longer_and_success_starts_over(self):
         session = helper.SyncSession(pathlib.Path('game'), 'o/r', {}, pathlib.Path('state'), None, False)
         waits = []
+        offline = patch.object(session, 'site_pass')
+        offline.start()
+        self.addCleanup(offline.stop)
         with patch.object(helper, 'run_once', side_effect=helper.SyncError('x')), \
                 patch.object(helper, 'save_json'), patch.object(helper.time, 'monotonic', return_value=0.0):
             for _ in range(7):

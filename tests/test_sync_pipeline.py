@@ -257,6 +257,25 @@ class HelperStatusTests(unittest.TestCase):
         self.assertIn('Realm (Alliance): only 1 published scan', text)
         self.assertIn('Your scans: sent ', text)
 
+    def test_summary_time_matches_the_escaped_realm(self):
+        scope = 'Bären 30%,Ost;West-Alliance'
+        summary = acxscan.encode_summary(scope, 1_700_000_000, {'c:1': (10, 9, 2)})
+        self.assertEqual(acxscan.summary_time(summary, scope), 1_700_000_000)
+        self.assertIsNone(acxscan.summary_time(summary, 'Other-Alliance'))
+
+    def test_only_complete_headers_for_the_requested_house_count(self):
+        at = 1_700_000_000
+        summary = acxscan.encode_summary('Realm-Horde', at, {'c:1': (10, 9, 2)})
+        wrong = acxscan.encode_summary('Other-Horde', at + 1, {'c:1': (30, 29, 1)})
+        body = '\n'.join([wrong, 'FF1|Realm-Horde|!|c:1,1,1,1', 'FF1|Realm-Horde|100|',
+                          'FF1|Realm-Horde|200', summary, summary])
+        count, report, data = self.download(None, body)
+        self.assertEqual(count, 1)
+        self.assertEqual(report['Realm-Alliance']['scans'], 0)
+        self.assertEqual(report['Realm-Horde']['latest'], at)
+        self.assertEqual(data.count(summary), 1)
+        self.assertNotIn(wrong, data)
+
     def test_without_a_status_file_the_summaries_are_used_as_before(self):
         def urlopen(req, timeout=None):
             if req.full_url.endswith('/status.json'):

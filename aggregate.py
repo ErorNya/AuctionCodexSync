@@ -514,6 +514,8 @@ def add_summary(shared: pathlib.Path, scope: str, at: int, items: dict) -> bool:
             entries.append((int(m.group(1), 36), line))
     if any(abs(t - at) < 120 for t, _ in entries):
         return False  # the same server scan, read by another player
+    if len(entries) >= KEEP and at < min(t for t, _ in entries):
+        return False  # archived, but outside the published window: keep published_at unchanged
     entries.append((at, acxscan.encode_summary(scope, at, items)))
     entries.sort(key=lambda e: e[0], reverse=True)
     path.parent.mkdir(parents=True, exist_ok=True)  # a Retail region's folder, on its first scan

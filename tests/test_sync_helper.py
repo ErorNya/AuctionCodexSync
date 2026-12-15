@@ -1,6 +1,7 @@
 """Helper setup, game discovery and transfer retry behavior; no real network requests."""
 
 __import__('_setup')  # this repository and the addon's test helpers on the path
+from http.client import IncompleteRead
 import importlib
 import pathlib
 import tempfile
@@ -228,6 +229,9 @@ class SyncSessionTests(unittest.TestCase):
         self.saved.parent.mkdir(parents=True)
         self.saved.write_text('first save', encoding='utf-8')
         self.state_path = self.game/'state.json'
+        local = patch.object(helper, 'config_dir', return_value=self.game)
+        local.start()
+        self.addCleanup(local.stop)
 
     def session(self):
         return helper.SyncSession(self.game, 'owner/repo', {}, self.state_path, None, False)
@@ -244,6 +248,79 @@ class SyncSessionTests(unittest.TestCase):
                 session.sync()
         self.assertEqual(json.loads(self.state_path.read_text())['uploaded'], ['scope@42'])
         self.assertTrue(session.due(now=session.retry_at+1), 'failed file changes are not acknowledged')
+
+    def test_github_failure_does_not_block_the_linked_site_or_acknowledge_unsent_scans(self):
+        session = self.session()
+        with patch.object(helper, 'run_once', side_effect=helper.SyncError('offline')), \
+                patch.object(session, 'site_pass') as site:
+            with self.assertRaises(helper.SyncError):
+                session.sync()
+            site.assert_called_once_with()
+        self.assertTrue(session.due(now=session.retry_at + 1))
+
+    def test_download_only_overrides_a_stale_community_upload_preference(self):
+        session = helper.SyncSession(self.game, 'owner/repo', {}, self.state_path, 'token', True, download_only=True)
+        with patch.object(helper, 'find_token') as token, patch.object(session, 'site_pass'), \
+                patch.object(helper, 'run_once', return_value=0) as community:
+            session.refresh_credentials({}, force=True)
+            session.sync(force=True)
+        token.assert_not_called()
+        self.assertEqual(community.call_args.args[3:5], (None, False))
+
+    def test_download_only_reads_site_prices_without_forwarding_saved_files(self):
+        with patch.object(helper, 'config_dir', return_value=self.game), \
+                patch.object(helper, 'find_game', return_value=self.game), \
+                patch.object(helper, 'my_scopes', return_value={'EU Normal-Alliance'}), \
+                patch.object(helper.site_link, 'load_token', return_value='test-token'), \
+                patch.object(helper.site_link, 'exchange', return_value={'sent': 0, 'official': False}) as exchange, \
+                patch.object(helper, 'run_once', return_value=0):
+            self.assertEqual(helper.main(['--once', '--download-only']), 0)
+            self.assertEqual(exchange.call_args.args[5], {'EU Normal-Alliance'})
+            self.assertEqual(exchange.call_args.args[6], [])
+
+    def test_once_fails_for_a_linked_site_outage_but_not_for_an_empty_or_unlinked_install(self):
+        args = ['--once', '--download-only']
+        with patch.object(helper, 'find_game', return_value=self.game), \
+                patch.object(helper, 'log'), patch.object(helper, 'run_once', return_value=0), \
+                patch.object(helper, 'my_scopes', return_value={'EU Normal-Alliance'}) as scopes, \
+                patch.object(helper.site_link, 'load_token', return_value='test-token') as token, \
+                patch.object(helper.site_link, '_call', side_effect=helper.site_link.LinkError('offline')) as call:
+            self.assertEqual(helper.main(args), 1)
+            self.assertIn('offline', json.loads(self.state_path.read_text())['site']['error'])
+            token.return_value = None
+            self.assertEqual(helper.main(args), 0, 'a previous error cannot fail an unlinked pass')
+            token.return_value = 'test-token'
+            scopes.return_value = set()
+            self.assertEqual(helper.main(args), 0, 'an empty market list needs no site request')
+            call.assert_called_once()
+
+    def test_truncated_site_response_retries_without_reuploading_community_scans(self):
+        session = self.session()
+        with patch.object(helper, 'run_once', return_value=3) as community, patch.object(helper, 'log'), \
+                patch.object(helper.site_link, 'load_token', return_value='test-token'), \
+                patch.object(helper, 'my_scopes', return_value={'EU Normal-Alliance'}), \
+                patch.object(helper.site_link, '_call', side_effect=[IncompleteRead(b'', 42), {'account':'abc'}]), \
+                patch.object(helper.time, 'monotonic', return_value=100) as clock:
+            with self.assertRaises(helper.SyncError):
+                session.sync()
+            self.assertTrue(session.state['site']['error'])
+            self.assertFalse(session.due())
+            clock.return_value += 60
+            self.assertTrue(session.due())
+            self.assertEqual(session.sync(), 3)
+            self.assertEqual(community.call_args.kwargs['paths'], [])
+            self.assertNotIn('error', session.state['site'])
+            self.assertFalse(session.due())
+
+    def test_truncated_community_download_keeps_the_site_available_and_retries(self):
+        session = self.session()
+        with patch.object(helper, 'community_market', return_value=True), patch.object(helper, 'check_addon'), \
+                patch.object(helper, 'download_shared', side_effect=IncompleteRead(b'', 42)), \
+                patch.object(session, 'site_pass') as site:
+            with self.assertRaisesRegex(helper.SyncError, 'Community download'):
+                session.sync()
+        site.assert_called_once_with()
+        self.assertTrue(session.due(now=session.retry_at + 1))
 
     def test_save_during_transfer_is_detected_on_the_next_pass(self):
         session = self.session()

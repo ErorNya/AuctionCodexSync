@@ -110,6 +110,19 @@ class SignIn(unittest.TestCase):
         self.assertEqual(token, "t1")
         self.assertEqual(calls, [("/api/sync/token", {"device_code": "d"})] * 2)
 
+    def test_cancelling_while_the_site_is_replying_does_not_finish_sign_in(self):
+        cancelled = False
+
+        def reply(*args, **kwargs):
+            nonlocal cancelled
+            cancelled = True
+            return {"access_token": "temporary-token"}
+
+        with patch.object(site_link, "_call", reply):
+            with self.assertRaisesRegex(site_link.LinkError, "cancelled"):
+                site_link.wait_for_token("https://s", {"device_code": "d", "interval": 1},
+                                         cancelled=lambda: cancelled, sleep=lambda _: None)
+
     def test_an_expired_code_ends_the_wait(self):
         with patch.object(site_link, "_call", lambda *a, **k: {"error": "expired_token"}):
             with self.assertRaises(site_link.LinkError):
@@ -260,6 +273,72 @@ class Exchange(unittest.TestCase):
         self.assertTrue(any("since=50&digest=" in path for path, _, _ in self.calls))
         self.assertFalse(any(path == "/api/sync/journal" for path, _, _ in self.calls))
         self.assertIn("Site: prices, plans and journal exchanged", "\n".join(helper.community_status(state)))
+
+    def test_read_only_site_pass_keeps_private_upload_checkpoints(self):
+        state = {"site": {"read": {"saved": [10, 20]}, "destination": "old"}}
+        with patch.object(site_link, "_call", self.site):
+            done = site_link.exchange(self.game, self.folder, "https://s", "token", state, {"EU Normal-Alliance"}, [])
+        self.assertEqual(done, {"houses": 1, "official": True, "plans": 1, "sent": 0})
+        self.assertEqual(state["site"]["read"], {"saved": [10, 20]})
+        self.assertEqual(state["site"]["destination"], "old")
+        self.assertFalse((self.folder / site_link.SECRET_FILE).exists())
+        self.assertNotIn("journal exchanged", "\n".join(helper.community_status(state)))
+
+    def test_revoked_token_empties_site_plans_on_each_game_and_keeps_market_prices(self):
+        other, missing = self.folder / "other", self.folder / "missing"
+        config = {"installs": [{"game": str(game)} for game in (self.game, other, missing)]}
+        for game in (self.game, other):
+            site_link.write_plans(game, [{"title": "Private plans"}], 123)
+            (game / "Interface/AddOns/AuctionCodex_Shared/Data.lua").write_text("-- prices")
+        session = helper.SyncSession(self.game, "o/r", {}, self.folder / "state.json", None, False, config)
+        with patch.object(helper, "config_dir", return_value=self.folder), \
+                patch.object(site_link, "load_token", return_value="token"), \
+                patch.object(site_link, "exchange", side_effect=site_link.SignedOut("expired")), \
+                patch.object(site_link.github_login, "forget") as forget:
+            session.site_pass()
+            forget.assert_called_once_with(self.folder, site_link.TOKEN_FILE)
+        for game in (self.game, other):
+            shared = game / "Interface/AddOns/AuctionCodex_Shared"
+            self.assertNotIn("Private plans", (shared / "Plans.lua").read_text())
+            self.assertEqual((shared / "Data.lua").read_text(), "-- prices")
+        self.assertFalse(missing.exists())
+
+    def test_official_pack_survives_restart_and_a_missing_file_is_restored_from_cache(self):
+        state = {}
+        self.run_pass(state)
+        helper.save_json(self.folder / 'state.json', state)
+        state = helper.load_json(self.folder / 'state.json', {})
+        with patch.object(site_link, 'write_official', wraps=site_link.write_official) as write:
+            self.run_pass(state)
+            write.assert_not_called()
+            data = self.game / 'Interface/AddOns/AuctionCodex_Official/Data.lua'
+            original = data.read_bytes()
+            data.unlink()
+            self.run_pass(state)
+            self.assertEqual(data.read_bytes(), original)
+            write.assert_called_once()
+
+    def test_cache_repair_with_the_same_time_is_retried_after_a_failed_install(self):
+        state = {}
+        self.run_pass(state)
+        data = self.game / "Interface/AddOns/AuctionCodex_Official/Data.lua"
+        revised = pack([("EU Normal-Alliance", 50)], ["FF1|x|1|corrected"])
+        with patch.object(site_link, "_call", return_value={"official": revised, "at": 50, "account": "1:123"}), \
+                patch.object(site_link, "write_official", side_effect=OSError("busy")), self.assertRaises(OSError):
+            site_link.exchange(self.game, self.folder, "https://s", "tok", state, {"EU Normal-Alliance"}, [])
+        self.assertNotIn("corrected", data.read_text())
+        self.run_pass(state)
+        self.assertIn("corrected", data.read_text())
+
+    def test_failure_to_clear_local_plans_does_not_skip_device_revocation(self):
+        site_link.write_plans(self.game, [{"title": "Plan"}], 123)
+        with patch.object(site_link, "load_token", return_value="token"), \
+                patch.object(site_link, "_write", side_effect=OSError("locked")), \
+                patch.object(site_link, "_call", return_value={}) as remote:
+            with self.assertRaisesRegex(OSError, "locked"):
+                site_link.sign_out(self.folder, self.game, "https://s")
+            remote.assert_called_once()
+            self.assertEqual(remote.call_args.args[1], "/api/sync/logout")
 
     def test_legacy_journal_checkpoint_replays_saved_history_once(self):
         stamp = self.saved.stat()

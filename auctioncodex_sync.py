@@ -35,6 +35,7 @@ import base64
 import concurrent.futures
 import gzip
 import hashlib
+from http.client import HTTPException
 import json
 import os
 import pathlib
@@ -183,7 +184,7 @@ def console_login(config: dict) -> int:
         github_login.save_token(config_dir(), token)
         log(f"Signed in to GitHub as {github_login.whoami(token)}. Scans can be shared now.")
         return 0
-    except (github_login.LoginError, urllib.error.URLError, OSError, ValueError) as exc:
+    except (github_login.LoginError, HTTPException, OSError, ValueError) as exc:
         log(f"Not signed in: {describe(exc)}.")
         return 1
 
@@ -353,10 +354,10 @@ def upload_new_scans(game: pathlib.Path, hub: GitHub, state: dict, paths=None, c
         gist = hub.create_gist(f"Auction Codex scan of {scan.scope}, {when}", parts)
         try:
             issue = hub.create_issue(f"Scan upload: {scan.scope} {scan.at}", issue_body(scan, digest, gist["id"], client))
-        except (urllib.error.URLError, OSError):
+        except (HTTPException, OSError):
             try:
                 hub.delete_gist(gist["id"])
-            except (urllib.error.URLError, OSError):
+            except (HTTPException, OSError):
                 pass
             raise
         state.setdefault("pending", []).append({"issue": issue["number"], "gist": gist["id"], "scan": ident})
@@ -403,7 +404,7 @@ def follow_uploads(hub: GitHub, state: dict) -> None:
                 waiting.append(item)
                 continue
             answer = hub.last_comment(item["issue"]) or issue.get("state_reason") or "closed"
-        except (OSError, ValueError, KeyError, TypeError) as exc:
+        except (HTTPException, OSError, ValueError, KeyError, TypeError) as exc:
             if isinstance(exc, urllib.error.HTTPError) and exc.code in (404, 410):
                 log(f"Scan {item['scan']}: its issue #{item['issue']} is gone; it is not followed any more.")
                 remember_outcome(state, item["scan"], "closed", f"issue #{item['issue']} is gone")
@@ -415,7 +416,7 @@ def follow_uploads(hub: GitHub, state: dict) -> None:
         remember_outcome(state, item["scan"], upload_outcome(answer), answer)
         try:
             hub.delete_gist(item["gist"])
-        except (urllib.error.URLError, OSError) as exc:
+        except (HTTPException, OSError) as exc:
             if not (isinstance(exc, urllib.error.HTTPError) and exc.code == 404):
                 log(f"Could not delete the gist of {item['scan']} ({describe(exc)}); delete it on GitHub if it stays.")
     state["pending"] = waiting
@@ -527,17 +528,17 @@ def download_shared(game: pathlib.Path, repo: str, uploaded: list[str] | None = 
             if report is not None:
                 report[scope] = {"scans": 0, "own": 0, "latest": None, **extra}
             continue
-        lines = [line for line in body.splitlines() if line.startswith("FF1|")]
-        texts += lines
+        # A summary belongs to one house even when two names have the same file slug.
+        # The addon also identifies each scan by its house and timestamp.
+        times = set()
+        for line in body.splitlines():
+            at = acxscan.summary_time(line, scope)
+            if at is not None and at not in times:
+                times.add(at)
+                texts.append(line)
         if report is not None:
-            times = []
-            for line in lines:
-                try:
-                    times.append(int(line.split("|")[2], 36))
-                except (IndexError, ValueError):
-                    pass
             own = sum(1 for at in times if f"{scope}@{at}" in mine)
-            report[scope] = {"scans": len(lines), "own": own, "latest": max(times) if times else None, **extra}
+            report[scope] = {"scans": len(times), "own": own, "latest": max(times, default=None), **extra}
     addons = game / "Interface" / "AddOns"
     folder = addons / "AuctionCodex_Shared"
     folder.mkdir(parents=True, exist_ok=True)
@@ -580,7 +581,7 @@ def check_addon(game: pathlib.Path, config: dict) -> dict:
 
 def apply_beta_choice(config: dict, status: dict) -> bool:
     """Keeps an automatic beta choice in the config, not marked as the player's; True if changed."""
-    if status.get("beta_auto") and not config.get("beta"):
+    if status.get("beta_auto") and not config.get("beta") and not config.get("beta_by_user"):
         config["beta"] = True
         config["beta_by_user"] = False
         return True
@@ -662,7 +663,7 @@ def run_once(game: pathlib.Path, repo: str, state: dict, token: str | None, uplo
             try:
                 follow_uploads(hub, state)
                 upload_new_scans(game, hub, state, paths=paths, checkpoint=checkpoint)
-            except (urllib.error.URLError, OSError, ValueError) as exc:
+            except (HTTPException, OSError, ValueError) as exc:
                 errors.append(f"Sharing: {describe(exc)}")
         elif not state.get("warned"):
             log("Sharing needs a GitHub sign-in: press Sign in with GitHub (or run with --login). "
@@ -677,14 +678,14 @@ def run_once(game: pathlib.Path, repo: str, state: dict, token: str | None, uplo
             # answer this Data.lua would lose the release the addon is to name.
             try:
                 check_addon(game, config)
-            except (addon_update.UpdateError, urllib.error.URLError, OSError, ValueError):
+            except (addon_update.UpdateError, HTTPException, OSError, ValueError):
                 pass
         try:
             count = download_shared(game, repo, state.get("uploaded", []), report=report)
             log(f"Community data: {count} scans ready. In game, use /reload to read updated prices.")
             exchange["downloaded_at"] = int(time.time())
             exchange["scopes"] = report
-        except (urllib.error.URLError, OSError, ValueError) as exc:
+        except (HTTPException, OSError, ValueError) as exc:
             errors.append(f"Community download: {describe(exc)}")
     if errors:
         exchange["error"], exchange["error_at"] = "; ".join(errors), int(time.time())
@@ -742,7 +743,8 @@ def community_status(state: dict) -> list[str]:
     if link.get("error") and (link.get("error_at") or 0) >= (link.get("ok_at") or 0):
         lines.append(f"Site: error {_when(link['error_at'])} · {link['error']}")
     elif link.get("ok_at"):
-        lines.append(f"Site: prices, plans and journal exchanged {_when(link['ok_at'])}")
+        action = "prices and plans downloaded" if link.get("read_only") else "prices, plans and journal exchanged"
+        lines.append(f"Site: {action} {_when(link['ok_at'])}")
     return lines
 
 
@@ -760,16 +762,17 @@ def house_name(scope: str) -> str:
 
 
 class SyncSession:
-    def __init__(self, game, repo, state, state_path, token, upload, config=None):
+    def __init__(self, game, repo, state, state_path, token, upload, config=None, *, download_only=False):
         self.game, self.repo, self.state = game, repo, state
         self.state_path, self.token, self.upload = state_path, token, upload
         self.config = config or {}
+        self.download_only = download_only
         self.last_seen = {}
         self.next_download = self.next_follow = self.retry_at = 0.0
         self.failures = 0
 
     def refresh_credentials(self, config, force=False):
-        if self.upload and (force or not self.token):
+        if self.upload and not self.download_only and (force or not self.token):
             token = find_token(config)
             if token and token != self.token:
                 self.last_seen = {}
@@ -779,7 +782,7 @@ class SyncSession:
 
     def site_pass(self):
         """Prices and plans from the site, the journal back to it, when Sync is linked to the site.
-        Its failures are its own: they never hold back the community exchange."""
+        Return None when unlinked, False on failure, or the exchange summary on success."""
         folder = config_dir()
         token = site_link.load_token(folder)
         if not token:
@@ -787,18 +790,22 @@ class SyncSession:
         link = self.state.setdefault("site", {})
         try:
             done = site_link.exchange(self.game, folder, site_link.site_url(self.config), token, self.state,
-                                      my_scopes(self.game), saved_variable_files(self.game),
+                                      my_scopes(self.game), [] if self.download_only else saved_variable_files(self.game),
                                       agent=f"AuctionCodexSync/{VERSION}")
         except site_link.SignedOut as exc:
-            github_login.forget(folder, site_link.TOKEN_FILE)
-            link["error"], link["error_at"] = str(exc), int(time.time())
-            log(f"Site: {exc}.")
-            return None
-        except (site_link.LinkError, urllib.error.URLError, OSError, ValueError) as exc:
+            reason = str(exc)
+            try:
+                site_link.forget_site(folder, self.game, self.config)
+            except OSError as error:
+                reason += f". Local sign-out error: {error}"
+            link["error"], link["error_at"] = reason, int(time.time())
+            log(f"Site: {reason}.")
+            return False
+        except (site_link.LinkError, HTTPException, OSError, ValueError) as exc:
             reason = f"no connection to the site ({exc.reason})" if isinstance(exc, urllib.error.URLError) else str(exc)
             link["error"], link["error_at"] = reason, int(time.time())
             log(f"Site: {reason}.")
-            return None
+            return False
         if done["official"]:
             log("Site: new hourly prices for your auction houses. In game, use /reload to read them.")
         if done["sent"]:
@@ -826,22 +833,28 @@ class SyncSession:
         now = time.monotonic()
         download = force or bool(changed) or now >= self.next_download
         try:
-            count = run_once(self.game, self.repo, self.state, self.token, self.upload,
+            upload = self.upload and not self.download_only
+            count = run_once(self.game, self.repo, self.state, self.token if upload else None, upload,
                              paths=None if force else changed, download=download,
                              checkpoint=lambda: save_json(self.state_path, self.state), config=self.config)
-        except (urllib.error.URLError, OSError, ValueError, SyncError):
+        except (HTTPException, OSError, ValueError, SyncError):
             # 30 s, then twice as long each time: GitHub down or over its limit is not asked every
             # half minute for hours.
             self.failures += 1
             self.retry_at = time.monotonic() + min(30 * 2 ** (self.failures - 1), 900)
+            # The private site has its own server. A GitHub outage must not delay it.
+            if download:
+                self.site_pass()
             raise
         else:
             self.last_seen = before  # a save made during the transfer must trigger another pass
-            if download or changed:
-                self.site_pass()
             self.retry_at = self.failures = 0
             self.next_follow = time.monotonic() + 60
             if download:
+                # Keep the community progress, but report a failed site transfer to the GUI and --once.
+                if self.site_pass() is False:
+                    self.next_download = time.monotonic() + 60
+                    raise SyncError("Site sync failed")
                 # Just after an upload the data repository has not published it yet: look again soon
                 # instead of a quarter of an hour later.
                 soon = bool(self.state.get("pending"))
@@ -857,7 +870,7 @@ def arguments(argv=None):
     parser.add_argument("--repo", default=None, help=f"community data repository (default {DEFAULT_REPO})")
     parser.add_argument("--once", action="store_true", help="one console sync, then exit")
     sharing = parser.add_mutually_exclusive_group()
-    sharing.add_argument("--download-only", action="store_true", help="never upload scans")
+    sharing.add_argument("--download-only", action="store_true", help="download only, without sharing scans, journal entries or listings")
     sharing.add_argument("--upload", action="store_true", help="enable sharing for this run")
     parser.add_argument("--interval", type=int, default=60, help="console check interval (default 60 seconds)")
     mode = parser.add_mutually_exclusive_group()
@@ -938,7 +951,7 @@ def main(argv=None) -> int:
             status = addon_pass(game, config, install=True)
             if apply_beta_choice(config, status):
                 save_json(folder / "config.json", config)
-        except (GameNotFound, AmbiguousGame, addon_update.UpdateError, urllib.error.URLError, OSError, ValueError) as exc:
+        except (GameNotFound, AmbiguousGame, addon_update.UpdateError, HTTPException, OSError, ValueError) as exc:
             log(f"Addon update: {describe(exc)}.")
             return 1
         if not status.get("result") and status.get("release") is None:
@@ -969,8 +982,13 @@ def main(argv=None) -> int:
         state = {}
     upload = not args.download_only and (args.upload or bool(config.get('upload', False)))
     token = find_token(config) if upload else None
-    session = SyncSession(game, repo, state, state_path, token, upload, config)
-    log(f"Auction Codex Sync {addon_update.sync_brand(VERSION)}: {game}; {'sharing and downloads' if token else 'downloads only'}.")
+    session = SyncSession(game, repo, state, state_path, token, upload, config, download_only=args.download_only)
+    mode = "sharing scans" if token else "scan sharing off"
+    if args.download_only:
+        mode = "downloads only"
+    elif site_link.load_token(folder):
+        mode += ", private site sync on"
+    log(f"Auction Codex Sync {addon_update.sync_brand(VERSION)}: {game}. {mode}.")
     next_update = 0.0
     while True:
         failed = False
@@ -978,13 +996,13 @@ def main(argv=None) -> int:
             next_update = time.monotonic() + UPDATE_EVERY
             try:
                 addon_pass(game, config)
-            except (addon_update.UpdateError, urllib.error.URLError, OSError, ValueError) as exc:
+            except (addon_update.UpdateError, HTTPException, OSError, ValueError) as exc:
                 log(f"Addon update: {describe(exc)}.")
         try:
             if args.once or session.due():
                 session.sync(force=args.once)
-        except (urllib.error.URLError, OSError, ValueError, SyncError) as exc:
-            log(f"{exc}. Trying again soon; unsent scans are kept.")
+        except (HTTPException, OSError, ValueError, SyncError) as exc:
+            log(f"{exc}. Unsent scans are kept." if args.once else f"{exc}. Trying again soon; unsent scans are kept.")
             failed = True
         if args.once:
             return 1 if failed else 0

@@ -10,6 +10,7 @@ are its PNGs. The hand-drawn widgets keep the ttk-style state()/instate() calls.
 from __future__ import annotations
 
 
+import copy
 import os
 import pathlib
 import queue
@@ -1117,7 +1118,7 @@ class SyncWindow:
 
     def snapshot(self):
         """What the widgets hold that no variable does, kept across a rebuild."""
-        names = ('picker', 'login_button', 'update_button', 'sync_button', 'share_button', 'auto_button',
+        names = ('picker', 'login_button', 'site_button', 'update_button', 'sync_button', 'share_button', 'auto_button',
                  'tray_button', 'autostart_button')
         return {
             'picker': (self.picker.text, self.picker.detail, self.picker.badge),
@@ -1413,9 +1414,10 @@ class SyncWindow:
 
     def set_busy(self, value):
         self.busy = value
-        self.picker.state(['disabled'] if value else ['!disabled'])
+        self.picker.state(['disabled'] if value or self.updating else ['!disabled'])
         self.refresh_share_state()
         self.sync_button.state(['disabled'] if value or not self.game else ['!disabled'])
+        self.site_button.state(['disabled'] if value and not self.site_running else ['!disabled'])
         if value:
             self.tone('busy')
 
@@ -1441,6 +1443,7 @@ class SyncWindow:
         if self.updating or not self.game or self.closing:
             return
         self.updating = True
+        self.picker.state(['disabled'])
         self.next_update = time.monotonic() + self.core.UPDATE_EVERY
         self.update_button.state(['disabled'])
         game, config = self.game, dict(self.config)
@@ -1585,7 +1588,7 @@ class SyncWindow:
 
     def open_game_menu(self, widget):
         """The picker's menu: the installations (or the ones found), then adding, opening, removing."""
-        if self.busy:
+        if self.busy or self.updating or self.closing:
             return
         menu = self.game_menu
         menu.delete(0, 'end')
@@ -1616,13 +1619,14 @@ class SyncWindow:
 
     def remove_install(self, ask=True):
         active = profiles.active_install(self.config)
-        if self.busy or not active or len(self.config.get('installs') or []) <= 1:
+        if self.busy or self.updating or not active or len(self.config.get('installs') or []) <= 1:
             return
         if ask and not messagebox.askyesno('Remove installation', f'Stop syncing {active["game"]}?\n\nThe game '
                                            'folder and its files stay; you can add it again from this list.', parent=self.root):
             return
-        profiles.remove_install(self.config, active['id'])
-        self.select_game(self.config['game'])
+        config = copy.deepcopy(self.config)
+        profiles.remove_install(config, active['id'])
+        self.select_game(config['game'], config)
 
     def state_file(self, game=None):
         """The active installation's sync state (what was shared, the community exchange)."""
@@ -1729,12 +1733,22 @@ class SyncWindow:
         if self.site_running:
             self.site_cancel = True
             return
+        if self.busy or self.closing:
+            return
         if site_link.load_token(self.folder):
+            # A transfer could otherwise put the old plans back after logout.
+            self.set_busy(True)
+            self.status.set('Signing out of the site…')
             game = self.game
 
             def leave():
-                site_link.sign_out(self.folder, game, site, agent)
-                self.events.put(('site_done', 'Signed out of the site. Your plans are no longer in the game.'))
+                try:
+                    ended = site_link.sign_out(self.folder, game, site, agent, self.config)
+                    message = ('Signed out of the site. Use /reload to clear plans in game.' if ended else
+                               'Signed out locally. Revoke the device on the site when back online.')
+                    self.events.put(('site_left', message))
+                except Exception as error:
+                    self.events.put(('site_leave_error', self.core.describe(error)))
             threading.Thread(target=leave, daemon=True).start()
             return
         self.site_running, self.site_cancel = True, False
@@ -1778,18 +1792,24 @@ class SyncWindow:
                 self.events.put(('setup', GameNotFound(str(error))))
         threading.Thread(target=work, daemon=True).start()
 
-    def select_game(self, value):
+    def select_game(self, value, config=None):
+        if self.busy or self.updating or self.closing:
+            return
         game = normalize_game(value)
         if game is None:
             messagebox.showerror('Choose WoW Forever', 'Choose the Forever game folder or its parent installation folder.', parent=self.root)
             return
         changed = self.game is None or not profiles.same_path(self.game, game)
+        # Commit a switch or removal only after the new profile list is on disk.
+        if config is None:
+            config = copy.deepcopy(self.config)
         try:
-            profiles.add_install(self.config, game)  # its own profile, made the active one
-            self.core.save_json(self.folder/'config.json', self.config)
+            profiles.add_install(config, game)
+            self.core.save_json(self.folder/'config.json', config)
         except OSError as error:
             self.status.set(f'Could not save this folder: {error}')
             return
+        self.config.update(config)
         self.game, self.session = game, None
         if changed:  # another installation: its own addon, prices and state
             self.addon_release, self.next_update, self.next_check = None, 0.0, 0.0
@@ -1858,11 +1878,15 @@ class SyncWindow:
         self.request_layout()
 
     def options_changed(self):
-        self.config['automatic'], self.config['upload'] = self.auto.get(), self.share.get()
+        self.config['automatic'] = self.auto.get()
+        if not self.args.download_only:
+            self.config['upload'] = self.share.get()
         try:
             self.core.save_json(self.folder/'config.json', self.config)
         except OSError as error:
             self.status.set(f'Could not save options: {error}')
+            self.tone('warn')
+            return
         if not self.busy:
             self.session = None
             self.status.set('Ready' if self.auto.get() else 'Automatic sync paused')
@@ -1887,7 +1911,7 @@ class SyncWindow:
                         state = {}
                     session = self.session = self.core.SyncSession(
                         game, self.args.repo or self.config.get('repo') or self.core.DEFAULT_REPO,
-                        state, state_path, None, share, self.config)
+                        state, state_path, None, share, self.config, download_only=self.args.download_only)
                 if session.upload != share:
                     # Account discovery and the sharing switch can finish during an earlier download.
                     # Reconsider unchanged saves when the effective sharing mode changes.
@@ -1962,9 +1986,15 @@ class SyncWindow:
                     self.picker.set('Choose an installation…')
                     self.path_text.set('1 installation found' if len(self.candidates) == 1
                                        else f'{len(self.candidates)} installations found')
-            elif kind == 'addon':
+            elif kind in ('addon', 'addon_error'):
                 self.updating = False
-                self.show_addon(value)
+                self.picker.state(['disabled'] if self.busy else ['!disabled'])
+                if kind == 'addon':
+                    self.show_addon(value)
+                else:
+                    self.addon_text.set('Could not check for updates')
+                    self.core.log(f'Addon update: {value}.')
+                    self.refresh_update_button()
             elif kind == 'community':
                 self.community_text.set(community_lines(value))
             elif kind == 'helper':
@@ -1990,11 +2020,6 @@ class SyncWindow:
                     self.helper_text.set('')
                 if value != 'cancelled':
                     self.core.log(f'Auction Codex Sync update: {value}.')
-            elif kind == 'addon_error':
-                self.updating = False
-                self.addon_text.set('Could not check for updates')
-                self.core.log(f'Addon update: {value}.')
-                self.refresh_update_button()
             elif kind == 'account':
                 self.account = value
                 self.refresh_share_state()
@@ -2028,8 +2053,15 @@ class SyncWindow:
                 self.site_text.set(f'Type {code} on the page that opened (copied).')
                 self.core.log(f'Site: type the code {code} at {url} while signed in there (copied; the page is opening).')
                 webbrowser.open(url)
+            elif kind in ('site_left', 'site_leave_error'):
+                self.set_busy(False)
+                self.refresh_site_state()
+                self.status.set(value)
+                self.tone('ok' if kind == 'site_left' else 'error')
+                self.core.log(value)
             elif kind == 'site_done':
                 self.site_running = False
+                self.site_button.state(['disabled'] if self.busy else ['!disabled'])
                 self.core.log(value)
                 self.refresh_site_state()
                 if 'Linked' in value:
@@ -2039,6 +2071,7 @@ class SyncWindow:
                 self.login_finished()
             elif kind in ('synced', 'error'):
                 self.set_busy(False)
+                self.refresh_site_state()
                 if kind == 'synced':
                     self.last_sync.set((f'{value} community scans' if value else 'No community prices yet')
                                        + ' · checked ' + time.strftime('%H:%M'))
@@ -2053,9 +2086,6 @@ class SyncWindow:
                     self.status.set('Could not finish — will try again' if self.auto.get() else 'Could not finish — press Sync now')
                     self.tone('error')
                     self.core.log(value)
-                if self.closing:
-                    self.destroy()
-                    return
         if log_lines:
             self.flush_log(log_lines)
         if not self.updating and not self.closing and self.game and time.monotonic() >= self.next_update:
@@ -2068,7 +2098,7 @@ class SyncWindow:
                     self.start_sync()
             except OSError as error:
                 self.status.set(str(error))
-        if self.closing and not self.busy:
+        if self.closing and not (self.busy or self.updating or self.helper_running):
             self.destroy()
             return
         # A worker's answer is shown within 30 ms while something runs; idle, four looks a second do.
@@ -2086,7 +2116,7 @@ class SyncWindow:
                 self.core.log('The window is closed: syncing goes on in the tray (right-click its icon to quit).')
                 return
             self.core.log('The tray icon could not be shown, so the helper closes.')
-        if self.busy:
+        if self.busy or self.updating or self.helper_running:
             self.closing = True
             self.auto.set(False)
             self.status.set('Finishing the current operation before closing…')

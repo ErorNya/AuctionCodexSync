@@ -14,6 +14,16 @@ import tempfile
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 
 
+def check_runtime(executable):
+    with tempfile.TemporaryDirectory(prefix='acx-helper-check-') as folder:
+        report = pathlib.Path(folder)/'runtime.json'
+        subprocess.run([str(executable), '--self-test', '--self-test-report', str(report)],
+                       check=True, timeout=45, creationflags=subprocess.CREATE_NO_WINDOW)
+        result = json.loads(report.read_text(encoding='utf-8'))
+        if not all(result.get(field) is True for field in ('ok', 'tls_verified', 'gui_checked', 'tray')):
+            raise RuntimeError(f'Packaged helper runtime failed: {result}')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--output', type=pathlib.Path, default=ROOT/'dist')
@@ -40,13 +50,7 @@ def main():
     command.append(str(ROOT/'auctioncodex_sync.py'))
     subprocess.run(command, cwd=ROOT, check=True)
     executable = output/'AuctionCodexSync.exe'
-    with tempfile.TemporaryDirectory(prefix='acx-helper-check-') as folder:
-        report = pathlib.Path(folder)/'runtime.json'
-        subprocess.run([str(executable), '--self-test', '--self-test-report', str(report)],
-                       check=True, timeout=45, creationflags=subprocess.CREATE_NO_WINDOW)
-        result = json.loads(report.read_text(encoding='utf-8'))
-        if not result.get('ok') or not result.get('tls_verified') or not result.get('gui_checked')                 or not result.get('tray'):
-            raise RuntimeError(f'Packaged helper runtime failed: {result}')
+    check_runtime(executable)
     print(f'Built {executable}; frozen TLS verification, Tk runtime and tray icon support passed.')
 
 

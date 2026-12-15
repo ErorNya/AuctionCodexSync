@@ -28,6 +28,9 @@ access, so this program does the network part:
   Linking a different account or site sends it the available journal and, if enabled there, the
   current listings. Renewing a token for the same account preserves the upload checkpoints.
   Sync records a local fingerprint of the destination in its state file.
+  A GitHub outage leaves site downloads and private uploads available. Signing out clears
+  site plans in every configured installation that Sync can reach. Use `/reload` afterwards.
+  If Sync cannot reach the site during sign-out, revoke the device on the site when back online.
 - **Optional listing alerts.** Enable tracking in the site's profile. After logout or `/reload`,
   Sync reads the saved buyouts and posts a separate snapshot per character and house to
   `/api/sync/listings`. The site receives a pseudonymous character number, house, revision, time,
@@ -65,6 +68,7 @@ exe from this repository at the same tag.
 | `aggregate.py` | The aggregator, run by the data repository's workflow |
 | `assets/` | The design system "Quiet Terminal 2.0": `theme/` tokens, `icons/` SVG, `app/` and `tray/` icons, `textures/`, `app-icon.ico` |
 | `tools/build_sync_helper.py` | Builds `AuctionCodexSync.exe` with PyInstaller and self-tests the frozen build |
+| `tools/sign_sync_helper.py` | Signs a copy or verifies a remotely signed release on Windows |
 
 ## Development
 
@@ -78,11 +82,24 @@ python -m unittest discover -s tests -p "test_*.py"
 python -m pyflakes (Get-ChildItem *.py) tests tools
 ```
 
-Running from source: `python auctioncodex_sync.py` (window), `--once`, `--download-only`, or
-`--console --upload`. Building the exe:
+Run `python auctioncodex_sync.py` for the window. Use `--once` for one pass or `--console --upload`
+for continuous sharing. For a single pass without uploading scans, private journal entries or listings,
+run `python auctioncodex_sync.py --once --download-only`. A linked account still receives prices
+and plans. The flag applies only to this run and preserves the saved sharing preference.
+Turning off community scan sharing alone still allows a linked account to sync its journal
+and any opted-in listings. A one-off pass returns a nonzero exit code when either exchange
+fails. Sync keeps any successful downloads so the next pass can resume.
+
+For a paired CI run, dispatch the Sync CI workflow on the candidate branch with the
+`addon_ref` input set to the matching addon commit SHA. Leaving it blank tests against
+the default addon branch. CI builds a test executable without signing or publishing it.
+
+Build the Windows executable with the following commands. The Windows test suite and the build
+use the same versions of Pillow and pystray. Windows CI also builds the executable and runs its
+offline self-test before the release workflow signs a separate build from the approved tag.
 
 ```powershell
-python -m pip install pyinstaller -r requirements-helper.txt
+python -m pip install -r requirements-helper.txt
 python tools/build_sync_helper.py --output dist
 ```
 
@@ -91,3 +108,36 @@ Settings read from the environment: `ACX_GITHUB_TOKEN`, `ACX_GAME`, `ACX_SYNC_TH
 
 Do not tag or release from here: `python tools/devflow.py release` in the addon writes the version into
 `auctioncodex_sync.py`, commits and tags both repositories, and pushes this one first.
+
+## Windows signing
+
+The build script creates an unsigned local test build. For a public Windows signature you need
+the Windows SDK with SignTool and a trusted code signing certificate with a private key in
+the Windows personal certificate store. The signing tool uses the selected certificate in
+place. Keep the key with its provider or hardware token.
+
+From the Sync checkout, set `$thumbprint` to the 40 hexadecimal digits of your certificate
+and run the following command on the release build before copying it to any other location.
+
+```powershell
+python tools/sign_sync_helper.py --exe dist/AuctionCodexSync.exe --thumbprint $thumbprint
+```
+
+The default store is `CurrentUser\My`. Use `--store LocalMachine` for `LocalMachine\My`.
+The thumbprint selects the certificate. SignTool uses SHA-256 for the file and timestamp.
+The default DigiCert RFC 3161 endpoint receives a digest over HTTP and returns a signed
+timestamp. To use your signing provider's HTTPS endpoint, pass `--timestamp-url` with that URL.
+Signing takes place on a temporary copy. Verification and the offline runtime test must both
+succeed before the new file replaces the original.
+
+For a build signed by a remote service, verify the result on Windows before uploading it.
+
+```powershell
+python tools/sign_sync_helper.py --exe dist/AuctionCodexSync.exe --verify-only
+```
+
+This checks Windows trust, an embedded SHA-256 signature, an RFC 3161 timestamp and the
+frozen helper runtime, then prints the SHA-256 of the final file. Use `--thumbprint` to
+require a particular signer when its certificate is fixed. With rotating certificates,
+restrict the signing service to the intended publisher profile. On failure, stop the release.
+Copy the verified bytes for the legacy helper filename and regenerate any local checksums.
