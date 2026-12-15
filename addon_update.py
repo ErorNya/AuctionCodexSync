@@ -168,6 +168,9 @@ def download(release: dict, agent: str) -> bytes:
     url = release.get("url") or ""
     if not url.startswith("https://github.com/") and not url.startswith("https://objects.githubusercontent.com/"):
         raise UpdateError("the release file is not on GitHub")
+    # Refused without a hash, as the helper's own update is, because a size alone cannot tell a changed file.
+    if not release.get("sha256"):
+        raise UpdateError("GitHub published no SHA-256 for the release file; it is not installed")
     if release.get("size", 0) > MAX_ZIP:
         raise UpdateError("the release file is too large")
     req = urllib.request.Request(url, headers={"User-Agent": agent})
@@ -175,11 +178,8 @@ def download(release: dict, agent: str) -> bytes:
         data = resp.read(MAX_ZIP + 1)
     if len(data) > MAX_ZIP:
         raise UpdateError("the release file is too large")
-    if release.get("sha256"):
-        if hashlib.sha256(data).hexdigest() != release["sha256"]:
-            raise UpdateError("the download does not match the SHA-256 GitHub published for it")
-    elif release.get("size") and len(data) != release["size"]:
-        raise UpdateError("the download is incomplete")
+    if hashlib.sha256(data).hexdigest() != release["sha256"]:
+        raise UpdateError("the download does not match the SHA-256 GitHub published for it")
     return data
 
 
