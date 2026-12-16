@@ -885,6 +885,8 @@ def arguments(argv=None):
     account = parser.add_mutually_exclusive_group()
     account.add_argument("--login", action="store_true", help="sign in to GitHub (device code), then exit")
     account.add_argument("--logout", action="store_true", help="forget the GitHub sign-in, then exit")
+    parser.add_argument("--export-licenses", type=pathlib.Path, metavar="NEW_FOLDER",
+                        help="copy the software and dependency licenses to a new folder and exit offline")
     parser.add_argument("--self-test", action="store_true", help="check the packaged TLS and GUI runtime without syncing")
     parser.add_argument("--self-test-network", action="store_true", help="also test a public community-index download")
     parser.add_argument("--self-test-report", type=pathlib.Path, help="write the self-test result as JSON")
@@ -921,8 +923,36 @@ def runtime_check(check_gui=True, check_network=False):
             'tray': tray.available()}
 
 
+def export_licenses(target):
+    """Export only public notices. Never merge with an existing folder."""
+    root = pathlib.Path(__file__).resolve().parent
+    if getattr(sys, 'frozen', False):
+        source = root / 'LICENSES'
+        if not all((source / name).is_file() for name in ('LICENSE', 'THIRD_PARTY_NOTICES.md', 'RUNTIME.txt')):
+            raise FileNotFoundError("Incomplete license bundle")
+        # Read before creating the destination, which could be inside source.
+        notices = {p.name: p.read_bytes() for p in source.iterdir() if p.is_file() and not p.is_symlink()}
+    else:
+        notices = {name: (root / name).read_bytes() for name in ('LICENSE', 'THIRD_PARTY_NOTICES.md')}
+        for p in (root / 'LICENSES').glob('*.txt'):
+            if p.is_file() and not p.is_symlink():
+                notices[p.name] = p.read_bytes()
+    target.mkdir()
+    for name, data in notices.items():
+        with (target / name).open('xb') as handle:
+            handle.write(data)
+
+
 def main(argv=None) -> int:
     args = arguments(argv)
+    if args.export_licenses is not None:
+        try:
+            export_licenses(args.export_licenses)
+        except OSError as error:
+            if sys.stderr:
+                print(f"License export failed ({type(error).__name__}). Choose a new writable folder.", file=sys.stderr)
+            return 1
+        return 0
     if args.self_test:
         try:
             result = runtime_check(check_network=args.self_test_network)

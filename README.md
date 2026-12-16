@@ -1,5 +1,7 @@
 # Auction Codex Sync
 
+[GNU GPL version 3 only](LICENSE) · [Earlier MIT and third-party terms](THIRD_PARTY_NOTICES.md)
+
 **Testing 0xADb with Auction Codex 0x36b** (both 3.6.0-beta.1). Close the game and exit
 Sync from the tray. Back up the addon folders, saved variables and Sync profile before
 replacing the executable. Use only one copy of Sync. Check the selected game folder,
@@ -103,11 +105,35 @@ python -m pip install -r requirements-helper.txt
 python tools/build_sync_helper.py --output dist
 ```
 
+The build checks the Windows version resource, bundled licenses and offline self-test.
+In Windows Explorer, open Properties and select Details to see the release version
+and Sync name under Product version. A beta also carries the Windows prerelease flag.
+
 Settings read from the environment: `ACX_GITHUB_TOKEN`, `ACX_GAME`, `ACX_SYNC_THEME` (`dark` or
 `light`). The `FF_*` names from before the rename still work.
 
 Do not tag or release from here: `python tools/devflow.py release` in the addon writes the version into
 `auctioncodex_sync.py`, commits and tags both repositories, and pushes this one first.
+
+## License and source
+
+The original code in this version uses [GPL version 3 only](LICENSE).
+Redistributors must preserve notices and provide the corresponding source under the GPL.
+Clearly identify modifications and their dates. Submit code only when you can license it on
+these terms. Third-party components retain the permissions described in
+[the notices](THIRD_PARTY_NOTICES.md). No trademark license or endorsement is implied.
+
+The Windows package includes dependency licenses. To read them, choose a new directory
+under an existing writable parent. No account, game installation or network is needed.
+
+```powershell
+.\AuctionCodexSync.exe --export-licenses .\Sync-Licenses
+```
+
+Source checkouts export the project notices and the checked-in license texts.
+The packaged program also includes the terms from the exact installed dependencies.
+For a release, use the matching source archive and the instructions above to rebuild.
+The GPL for code does not change rights to community scans, private journals or game data.
 
 ## Windows signing
 

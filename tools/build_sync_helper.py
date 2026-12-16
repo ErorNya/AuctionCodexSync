@@ -11,7 +11,39 @@ import subprocess
 import sys
 import tempfile
 
+if __package__:
+    from .runtime_licenses import stage_licenses, verify_licenses
+else:
+    from runtime_licenses import stage_licenses, verify_licenses
+
 ROOT = pathlib.Path(__file__).resolve().parent.parent
+
+
+def version_resource(version):
+    """Use the same version and short name that the updater displays."""
+    from PyInstaller.utils.win32 import versioninfo as vi
+    import addon_update
+
+    parsed = addon_update.parse_version(version)
+    if not parsed or max(parsed) > 65535:
+        raise ValueError(f'Invalid Windows version: {version}')
+    major, minor, patch, stage, revision = parsed
+    numbers = (major, minor, patch, revision)
+    label = addon_update.sync_brand(version)
+    fields = {
+        'CompanyName': 'Auction Codex contributors',
+        'FileDescription': 'Auction Codex Sync',
+        'FileVersion': '.'.join(map(str, numbers)),
+        'InternalName': 'AuctionCodexSync',
+        'OriginalFilename': 'AuctionCodexSync.exe',
+        'ProductName': 'Auction Codex Sync',
+        'ProductVersion': f'{version} ({label})' if label != version else version,
+    }
+    # US English, Unicode. VS_FF_PRERELEASE marks alpha, beta and RC builds.
+    table = vi.StringTable('040904b0', [vi.StringStruct(k, v) for k, v in fields.items()])
+    fixed = vi.FixedFileInfo(filevers=numbers, prodvers=numbers, flags=2 if stage < 3 else 0)
+    return vi.VSVersionInfo(ffi=fixed, kids=[
+        vi.StringFileInfo([table]), vi.VarFileInfo([vi.VarStruct('Translation', [1033, 1200])])])
 
 
 def check_runtime(executable):
@@ -33,7 +65,16 @@ def main():
     output = args.output.resolve()
     work = output/'helper-build'
     work.mkdir(parents=True, exist_ok=True)
+    from PyInstaller.utils.win32 import versioninfo
+    sys.path.insert(0, str(ROOT))
+    from auctioncodex_sync import VERSION
+
+    version = version_resource(VERSION)
+    version_file = work/'version.txt'
+    version_file.write_text(str(version), encoding='utf-8')
+    notices = stage_licenses(ROOT, output)
     command = [sys.executable, '-m', 'PyInstaller', '--noconfirm', '--onefile', '--windowed',
+               '--version-file', str(version_file),
                '--name', 'AuctionCodexSync', '--paths', str(ROOT), '--distpath', str(output),
                '--workpath', str(work), '--specpath', str(work),
                # the window's images (the Auction Codex Sync asset kit) and the executable's icon
@@ -41,6 +82,9 @@ def main():
                '--icon', str(ROOT/'assets/app-icon.ico'),
                # the tray icon (sync/tray.py): pystray picks its Windows backend at run time
                '--hidden-import', 'pystray._win32']
+    # Include only this build's notices, even when reusing an output directory.
+    for filename in notices:
+        command += ['--add-data', f'{output/"LICENSES"/filename}{os.pathsep}LICENSES']
     # Some Python distributions load this public rejection policy in SSLContext.__new__.
     # Bundle it unchanged next to frozen ssl.py; omitting it breaks even context creation.
     # Standard Python distributions do not require this additional resource.
@@ -50,8 +94,12 @@ def main():
     command.append(str(ROOT/'auctioncodex_sync.py'))
     subprocess.run(command, cwd=ROOT, check=True)
     executable = output/'AuctionCodexSync.exe'
+    embedded = versioninfo.read_version_info_from_executable(str(executable))
+    if embedded is None or embedded.toRaw() != version.toRaw():
+        raise RuntimeError(f'Missing or changed Windows version resource in {executable.name}')
+    verify_licenses(executable, notices)
     check_runtime(executable)
-    print(f'Built {executable}; frozen TLS verification, Tk runtime and tray icon support passed.')
+    print(f'Built {executable}. Verified {len(notices)} notices, frozen TLS, Tk and tray support.')
 
 
 if __name__ == '__main__':
