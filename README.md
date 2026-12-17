@@ -95,14 +95,14 @@ Conflicting previous files are kept in a local `previous-profile-*`
 folder under the new profile. Both generations of encrypted sign-ins and site price packs work.
 The packaged helper also updates your existing Windows startup entry if you enabled it.
 
-Install the `ForeverFlip-<version>.zip` for the same release through Sync or unpack both folders
-into `Interface\AddOns` with the game closed. When upgrading manually, back up and remove the old
-addon folders first. Keep both folders from the archive. The smaller one contains a single TOC file
-that loads your previous saved data on first login. Sync reads one saved file per WoW account
-during the transition. Once Forever Flip is installed and the replacement data is ready,
-Sync renames the previous price and plan addons' original TOCs to `.toc.disabled`. It keeps
-their files, leaves customized TOCs alone and waits for a successful plan sync if plans exist.
-The GitHub repository addresses and the site address are unchanged.
+Install the `ForeverFlip-<version>.zip` for the same release through Sync or unpack its
+`ForeverFlip` folder into `Interface\AddOns` with the game closed. When upgrading by hand, back up
+the old `ForeverFlip` folder and SavedVariables first, then replace the folder. Sync installs only a
+zip that holds one `ForeverFlip` folder whose TOC carries the expected version and lists only files
+that are present.
+The repositories are `ErorNya/ForeverFlip`, `ErorNya/ForeverFlipSync` and `ErorNya/ForeverFlip-Data`
+since 17 December 2026; GitHub forwards the old `AuctionCodex` addresses, so released helpers keep
+working. The site address is unchanged.
 
 ## Files
 

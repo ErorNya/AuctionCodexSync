@@ -178,8 +178,7 @@ def download(release: dict, agent: str) -> bytes:
 
 
 def check_package(data: bytes, version: str) -> zipfile.ZipFile:
-    """The release zip, refused unless it is one ForeverFlip/ folder of the expected version (and
-    the optional migration folder containing only a TOC for previous saved variables)."""
+    """The release zip, refused unless it is one ForeverFlip/ folder of the expected version."""
     try:
         archive = zipfile.ZipFile(io.BytesIO(data))
     except zipfile.BadZipFile as exc:
