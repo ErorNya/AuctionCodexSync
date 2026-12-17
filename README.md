@@ -101,7 +101,7 @@ the old `ForeverFlip` folder and SavedVariables first, then replace the folder. 
 zip that holds one `ForeverFlip` folder whose TOC carries the expected version and lists only files
 that are present.
 The repositories are `ErorNya/ForeverFlip`, `ErorNya/ForeverFlipSync` and `ErorNya/ForeverFlip-Data`
-since 17 December 2026; GitHub forwards the old `AuctionCodex` addresses, so released helpers keep
+since 17 December 2026; GitHub forwards the old repository addresses, so released helpers keep
 working. The site address is unchanged.
 
 ## Files
