@@ -7,7 +7,7 @@ under the **GNU General Public License version 3 only** (SPDX `GPL-3.0-only`).
 Read [LICENSE](LICENSE) for the full terms, including the warranty disclaimer.
 Copies of covered binaries must be distributed with corresponding source, or with
 equivalent access to the matching source as specified by GNU GPL section 6.
-The source repository is [Forever Flip Sync](https://github.com/ErorNya/AuctionCodexSync).
+The source repository is [Forever Flip Sync](https://github.com/ErorNya/ForeverFlipSync).
 Use the source revision matching the binary, including its build and packaging scripts.
 
 ## Windows package

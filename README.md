@@ -14,14 +14,14 @@ addon and restart WoW so it
 loads the new Classic files. A local build with the same version number needs a
 manual replacement, since the updater only offers newer releases.
 
-The Windows helper that runs next to the game for the [Forever Flip](https://github.com/ErorNya/AuctionCodex)
+The Windows helper that runs next to the game for the [Forever Flip](https://github.com/ErorNya/ForeverFlip)
 addon, and the aggregator that builds the community price summaries. The game gives addons no network
 access, so this program does the network part:
 
 - **GitHub uploads.** Under **Data sources → GitHub**, choose **Sign in** to enable
   **Share my full scans publicly**. Full auction house scans the addon kept are checked (complete, at most 7 days old, seal
   intact) and shared through a secret gist and an issue in the
-  [data repository](https://github.com/ErorNya/AuctionCodex-Data).
+  [data repository](https://github.com/ErorNya/ForeverFlip-Data).
 - **GitHub downloads.** Sync writes community scan summaries for your realms into the
   `ForeverFlip_Shared` addon. No GitHub account is needed to download them.
 - **Site prices.** For prices and history alone, choose **Auction prices → Get site prices** or run
@@ -83,7 +83,7 @@ Choose the new folder before syncing. Sync never switches from Forever to Retail
 An explicit command-line or environment path takes priority and is never replaced automatically.
 
 Players download `ForeverFlipSync.exe` from the
-[Forever Flip releases](https://github.com/ErorNya/AuctionCodex/releases). Sync and the addon share a
+[Forever Flip releases](https://github.com/ErorNya/ForeverFlip/releases). Sync and the addon share a
 version number: the addon's release tags both repositories, and the addon's release workflow builds the
 exe from this repository at the same tag.
 
