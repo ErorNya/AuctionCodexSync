@@ -29,6 +29,7 @@ class SmoothTests(unittest.TestCase):
                 smooth.draw(canvas, (0, 0, 20, 20), lambda c: c.create_oval(0, 0, 20, 20, fill='#112233'))
             self.assertEqual(len(canvas._pictures), 1)
         finally:
+            root.update_idletasks()
             root.destroy()
 
 

@@ -5,8 +5,8 @@ import pathlib
 import unittest
 from unittest.mock import patch
 
-import acxscan
-import auctioncodex_sync as helper
+import ffscan
+import foreverflip_sync as helper
 import single_instance
 import sync_gui
 
@@ -14,7 +14,7 @@ import sync_gui
 class OneCopyTests(unittest.TestCase):
     @unittest.skipUnless(os.name == 'nt', 'Windows only')
     def test_a_second_start_asks_the_first_to_show(self):
-        name = f'AuctionCodexSync-test-{os.getpid()}'
+        name = f'ForeverFlipSync-test-{os.getpid()}'
         first = single_instance.Instance(name)
         second = single_instance.Instance(name)
         try:
@@ -33,6 +33,9 @@ class RetryTests(unittest.TestCase):
     def test_each_failure_waits_longer_and_success_starts_over(self):
         session = helper.SyncSession(pathlib.Path('game'), 'o/r', {}, pathlib.Path('state'), None, False)
         waits = []
+        offline = patch.object(session, 'site_pass')
+        offline.start()
+        self.addCleanup(offline.stop)
         with patch.object(helper, 'run_once', side_effect=helper.SyncError('x')), \
                 patch.object(helper, 'save_json'), patch.object(helper.time, 'monotonic', return_value=0.0):
             for _ in range(7):
@@ -49,7 +52,7 @@ class ReadingTests(unittest.TestCase):
     def test_strings_keep_every_escape(self):
         for lua, text in ((r'"a\nb"', 'a\nb'), (r'"a\\n"', 'a\\n'), (r'"say \"hi\""', 'say "hi"'),
                           (r'"end\\"', 'end\\'), (r"'it\'s\t'", "it's\t"), (r'"\65\n"', 'A\n')):
-            self.assertEqual(acxscan.lua_assignment('X = ' + lua, 'X'), text, lua)
+            self.assertEqual(ffscan.lua_assignment('X = ' + lua, 'X'), text, lua)
 
     def test_houses_are_found_across_pieces(self):
         data = b''.join(b'["R%d-Alliance"] = {\n},\n' % i for i in range(50))

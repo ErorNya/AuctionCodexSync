@@ -1,8 +1,9 @@
-"""Auction Codex Sync: the community exchange as the player sees it (T22). The last successful
+"""Forever Flip Sync: the community exchange as the player sees it (T22). The last successful
 exchange, the last error, "no community price yet" for a realm without prices, and a sharing pass
 that one unreadable issue no longer stops."""
 
 __import__('_setup')  # this repository and the addon's test helpers on the path
+import copy
 import io
 import contextlib
 import pathlib
@@ -12,8 +13,8 @@ import unittest
 import urllib.error
 from unittest.mock import patch
 
-import acxscan
-import auctioncodex_sync as helper
+import ffscan
+import foreverflip_sync as helper
 
 
 class Answer(io.BytesIO):
@@ -104,8 +105,8 @@ class UploadedTests(unittest.TestCase):
 class DownloadReportTests(unittest.TestCase):
     def test_each_auction_house_reports_its_community_scans(self):
         mine, other = 1_700_000_000, 1_700_003_600
-        body = '\n'.join([acxscan.encode_summary('Realm-Horde', mine, {'1': (10, 9, 2)}),
-                          acxscan.encode_summary('Realm-Horde', other, {'1': (12, 9, 2)})])
+        body = '\n'.join([ffscan.encode_summary('Realm-Horde', mine, {'1': (10, 9, 2)}),
+                          ffscan.encode_summary('Realm-Horde', other, {'1': (12, 9, 2)})])
 
         def urlopen(req, timeout=None):
             if 'Empty' in req.full_url:
@@ -144,6 +145,61 @@ class RenamedRepositoryTests(unittest.TestCase):
 
 
 class StatusTests(unittest.TestCase):
+    def test_report_pairs_sources_by_house_without_inventing_missing_data(self):
+        home, neutral, other = 'EU Normal-Alliance', 'EU Normal-Neutral', 'US PvP-Horde'
+        at = 1_700_000_000
+        stamp = helper._when(at)
+        state = {'exchange': {'scopes': {home: {'scans': 2, 'own': 2}, other: {'scans': 0}},
+                              'shared_at': at},
+                 'results': {'a': {'outcome': 'refused'}},
+                 'site': {'ok_at': at, 'read_only': True, 'price_times': {neutral: at, home: at},
+                          'price_counts': {home: 29057, neutral: 1, other: 42}}}
+        before = copy.deepcopy(state)
+        report = helper.community_report(state)
+        self.assertEqual(list(report['markets']), [home, neutral, other])
+        self.assertEqual(report['markets'][home], {'name': 'EU Normal (Alliance)', 'prices': 29057,
+                                                   'price_time': stamp, 'scans': 'only your own scans so far'})
+        self.assertEqual(report['markets'][neutral], {'name': 'EU Normal (Neutral)', 'prices': 1,
+                                                      'price_time': stamp, 'scans': ''})
+        self.assertEqual(report['markets'][other], {'name': 'US PvP (Horde)', 'prices': None,
+                                                    'price_time': '', 'scans': 'nothing published yet'})
+        self.assertEqual(report['uploads'], [f'sent {stamp}', '1 refused'])
+        self.assertEqual(report['website'], f'prices and plans downloaded {stamp}')
+        self.assertEqual(helper.community_status(state), [
+            'EU Normal (Alliance): only your own scans so far', 'US PvP (Horde): nothing published yet',
+            f'Your scans: sent {stamp}, 1 refused', f'Site: prices and plans downloaded {stamp}',
+            f'Site · {home}: {stamp} · 29,057 prices', f'Site · {neutral}: {stamp} · 1 price'])
+        self.assertEqual(state, before)
+
+    def test_source_errors_and_access_notices_stay_with_their_own_source(self):
+        at, scope = 1_700_000_000, 'EU PvP-Neutral'
+        stamp = helper._when(at)
+        state = {'exchange': {'error': 'GitHub offline', 'error_at': at, 'scopes': {scope: {'scans': 3}}},
+                 'site': {'error': 'Site offline', 'error_at': at, 'price_times': {scope: at},
+                          'price_counts': {scope: 1200}, 'pack_locked': True}}
+        report = helper.community_report(state)
+        self.assertEqual(report['github_error'], f'Error {stamp} · GitHub offline')
+        self.assertEqual(report['website'], f'error {stamp} · Site offline')
+        self.assertEqual(report['website_notice'], 'unavailable on this account')
+        self.assertEqual(report['markets'][scope], {'name': 'EU PvP (Neutral)', 'prices': None,
+                                                    'price_time': '', 'scans': '3 scans'})
+        state['exchange']['ok_at'] = at + 1
+        state['site'].update(ok_at=at + 1, price_check=at, pack_locked=False, price_times={})
+        report = helper.community_report(state)
+        self.assertNotIn('github_error', report)
+        self.assertIn('journal exchanged', report['website'])
+        self.assertEqual(report['website_notice'], 'no detected character market or published snapshot')
+
+    def test_price_snapshot_without_a_valid_count_still_shows_its_time(self):
+        scope, at = 'US Hardcore-Horde', 1_700_000_000
+        for count in (None, 0, -1, True, 1.5, '20'):
+            with self.subTest(count=count):
+                site = {'price_times': {scope: at}, 'price_counts': {scope: count}}
+                row = helper.community_report({'site': site})['markets'][scope]
+                self.assertIsNone(row['prices'])
+                self.assertEqual(row['price_time'], helper._when(at))
+                self.assertEqual(row['scans'], '')
+
     def test_run_once_records_the_exchange_and_its_error(self):
         state = {}
         with patch.object(helper, 'download_shared', side_effect=urllib.error.URLError('offline')), \

@@ -1,6 +1,7 @@
 """Helper setup, game discovery and transfer retry behavior; no real network requests."""
 
 __import__('_setup')  # this repository and the addon's test helpers on the path
+from http.client import IncompleteRead
 import importlib
 import pathlib
 import tempfile
@@ -10,7 +11,7 @@ import json
 import os
 from unittest.mock import Mock, patch
 
-import auctioncodex_sync as helper
+import foreverflip_sync as helper
 from test_sync import make_scan, market, lua_literal
 
 
@@ -23,13 +24,13 @@ class GameLocationTests(unittest.TestCase):
 
     def game(self, parent='Games/World of Warcraft'):
         game = self.root / parent / '_forever_'
-        (game / 'Interface/AddOns/AuctionCodex').mkdir(parents=True)
+        (game / 'Interface/AddOns/ForeverFlip').mkdir(parents=True)
         (game / 'Wow.exe').write_bytes(b'client fixture')
         return game.resolve()
 
     def test_parent_executable_and_addon_folder_resolve_to_same_client(self):
         game = self.game()
-        for value in (game, game.parent, game / 'Wow.exe', game / 'Interface/AddOns/AuctionCodex'):
+        for value in (game, game.parent, game / 'Wow.exe', game / 'Interface/AddOns/ForeverFlip'):
             with self.subTest(value=value):
                 self.assertEqual(self.location.normalize_game(value), game)
 
@@ -65,7 +66,7 @@ class GameLocationTests(unittest.TestCase):
         self.assertEqual(helper.profiles.client_info(game)['product'], 'wowf')
         self.assertEqual(helper.client_line(retail), 'wow 12.0.5.64000 eu')
         self.assertEqual(helper.client_line(game), 'wowf 1.60.1.70938')
-        self.assertEqual(helper.acxscan.market_of(helper.client_line(retail)), 'retail-eu')
+        self.assertEqual(helper.ffscan.market_of(helper.client_line(retail)), 'retail-eu')
         self.assertTrue(helper.community_market(game))
         self.assertTrue(helper.community_market(retail))
 
@@ -139,7 +140,7 @@ class UploadRetryTests(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.game = pathlib.Path(self.tmp.name)
-        self.saved = self.game/'AuctionCodex.lua'
+        self.saved = self.game/'ForeverFlip.lua'
         self.saved.write_text('SavedVariables fixture', encoding='utf-8')
         self.scan = make_scan(int(helper.time.time()), market())
         self.hub = Mock()
@@ -149,7 +150,7 @@ class UploadRetryTests(unittest.TestCase):
 
     def upload(self):
         with patch.object(helper, 'saved_variable_files', return_value=[self.saved]), \
-             patch.object(helper.acxscan, 'scans_from_saved_variables', return_value=[self.scan]), \
+             patch.object(helper.ffscan, 'scans_from_saved_variables', return_value=[self.scan]), \
              patch.object(helper, 'log'):
             helper.upload_new_scans(self.game, self.hub, self.state)
 
@@ -164,7 +165,7 @@ class UploadRetryTests(unittest.TestCase):
         self.assertEqual(len(self.state['pending']), 1)
 
     def test_invalid_scan_is_rejected_without_uploaded_acknowledgement(self):
-        with patch.object(helper.acxscan, 'check', return_value='bad seal'):
+        with patch.object(helper.ffscan, 'check', return_value='bad seal'):
             self.upload()
         self.assertEqual(self.state.get('uploaded', []), [])
         self.hub.create_gist.assert_not_called()
@@ -176,8 +177,8 @@ class UploadRetryTests(unittest.TestCase):
     def test_duplicate_saved_scans_are_uploaded_only_once_in_one_pass(self):
         scan = {'scope': self.scan.scope, 'at': self.scan.at, 'realm': self.scan.realm,
                 'faction': self.scan.faction, 'addon': self.scan.addon, 'count': len(self.scan.rows),
-                'seal': self.scan.seal, 'rows': helper.acxscan.rows_text(self.scan)}
-        text = 'AuctionCodexRaw = ' + lua_literal({'scans': [scan]})
+                'seal': self.scan.seal, 'rows': helper.ffscan.rows_text(self.scan)}
+        text = 'ForeverFlipRaw = ' + lua_literal({'scans': [scan]})
         second = self.game/'SecondAccount.lua'
         for path in (self.saved, second):
             path.write_text(text, encoding='utf-8')
@@ -186,7 +187,7 @@ class UploadRetryTests(unittest.TestCase):
         self.assertEqual(len(self.state['pending']), 1)
 
     def test_truncated_saved_file_is_skipped(self):
-        self.saved.write_text('AuctionCodexRaw = {', encoding='utf-8')
+        self.saved.write_text('ForeverFlipRaw = {', encoding='utf-8')
         with patch.object(helper, 'log'):
             scans = list(helper.shareable_scans(self.game, self.state, paths=[self.saved]))
         self.assertEqual(scans, [])
@@ -195,13 +196,13 @@ class UploadRetryTests(unittest.TestCase):
 class ParserWorkTests(unittest.TestCase):
     def test_truncated_tables_and_strings_raise_lua_error(self):
         for text in ('A = {', 'A = { x=1,', 'A = {[1', 'A = {[1]', 'A = "abc' + chr(92)):
-            with self.subTest(text=text), self.assertRaises(helper.acxscan.LuaError):
-                helper.acxscan.lua_assignments(text)
+            with self.subTest(text=text), self.assertRaises(helper.ffscan.LuaError):
+                helper.ffscan.lua_assignments(text)
 
     def test_invalid_table_keys_raise_lua_error(self):
         for text in ('A = {[{}] = 1}', 'A = {[nil] = 1}'):
-            with self.subTest(text=text), self.assertRaises(helper.acxscan.LuaError):
-                helper.acxscan.lua_assignments(text)
+            with self.subTest(text=text), self.assertRaises(helper.ffscan.LuaError):
+                helper.ffscan.lua_assignments(text)
 
     def test_reader_does_not_copy_the_remaining_file_for_every_table_key(self):
         class Text(str):
@@ -214,7 +215,7 @@ class ParserWorkTests(unittest.TestCase):
                 return value
 
         text = Text('Data = {' + ','.join(f'["item{i}"] = {i}' for i in range(1000)) + '}')
-        data = helper.acxscan.lua_assignments(text)
+        data = helper.ffscan.lua_assignments(text)
         self.assertEqual(data['Data']['item999'], 999)
         self.assertLess(text.copied, len(text)*3, 'parsing keys made quadratic suffix copies')
 
@@ -224,10 +225,13 @@ class SyncSessionTests(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.game = pathlib.Path(self.tmp.name)
-        self.saved = self.game/'WTF/Account/test/SavedVariables/AuctionCodex.lua'
+        self.saved = self.game/'WTF/Account/test/SavedVariables/ForeverFlip.lua'
         self.saved.parent.mkdir(parents=True)
         self.saved.write_text('first save', encoding='utf-8')
         self.state_path = self.game/'state.json'
+        local = patch.object(helper, 'config_dir', return_value=self.game)
+        local.start()
+        self.addCleanup(local.stop)
 
     def session(self):
         return helper.SyncSession(self.game, 'owner/repo', {}, self.state_path, None, False)
@@ -244,6 +248,79 @@ class SyncSessionTests(unittest.TestCase):
                 session.sync()
         self.assertEqual(json.loads(self.state_path.read_text())['uploaded'], ['scope@42'])
         self.assertTrue(session.due(now=session.retry_at+1), 'failed file changes are not acknowledged')
+
+    def test_github_failure_does_not_block_the_linked_site_or_acknowledge_unsent_scans(self):
+        session = self.session()
+        with patch.object(helper, 'run_once', side_effect=helper.SyncError('offline')), \
+                patch.object(session, 'site_pass') as site:
+            with self.assertRaises(helper.SyncError):
+                session.sync()
+            site.assert_called_once_with()
+        self.assertTrue(session.due(now=session.retry_at + 1))
+
+    def test_download_only_overrides_a_stale_community_upload_preference(self):
+        session = helper.SyncSession(self.game, 'owner/repo', {}, self.state_path, 'token', True, download_only=True)
+        with patch.object(helper, 'find_token') as token, patch.object(session, 'site_pass'), \
+                patch.object(helper, 'run_once', return_value=0) as community:
+            session.refresh_credentials({}, force=True)
+            session.sync(force=True)
+        token.assert_not_called()
+        self.assertEqual(community.call_args.args[3:5], (None, False))
+
+    def test_download_only_reads_site_prices_without_forwarding_saved_files(self):
+        with patch.object(helper, 'config_dir', return_value=self.game), \
+                patch.object(helper, 'find_game', return_value=self.game), \
+                patch.object(helper, 'my_scopes', return_value={'EU Normal-Alliance'}), \
+                patch.object(helper.site_link, 'load_token', return_value='test-token'), \
+                patch.object(helper.site_link, 'exchange', return_value={'sent': 0, 'official': False}) as exchange, \
+                patch.object(helper, 'run_once', return_value=0):
+            self.assertEqual(helper.main(['--once', '--download-only']), 0)
+            self.assertEqual(exchange.call_args.args[5], {'EU Normal-Alliance'})
+            self.assertEqual(exchange.call_args.args[6], [])
+
+    def test_once_fails_for_a_linked_site_outage_but_not_for_an_empty_or_unlinked_install(self):
+        args = ['--once', '--download-only']
+        with patch.object(helper, 'find_game', return_value=self.game), \
+                patch.object(helper, 'log'), patch.object(helper, 'run_once', return_value=0), \
+                patch.object(helper, 'my_scopes', return_value={'EU Normal-Alliance'}) as scopes, \
+                patch.object(helper.site_link, 'load_token', return_value='test-token') as token, \
+                patch.object(helper.site_link, '_call', side_effect=helper.site_link.LinkError('offline')) as call:
+            self.assertEqual(helper.main(args), 1)
+            self.assertIn('offline', json.loads(self.state_path.read_text())['site']['error'])
+            token.return_value = None
+            self.assertEqual(helper.main(args), 0, 'a previous error cannot fail an unlinked pass')
+            token.return_value = 'test-token'
+            scopes.return_value = set()
+            self.assertEqual(helper.main(args), 0, 'an empty market list needs no site request')
+            call.assert_called_once()
+
+    def test_truncated_site_response_retries_without_reuploading_community_scans(self):
+        session = self.session()
+        with patch.object(helper, 'run_once', return_value=3) as community, patch.object(helper, 'log'), \
+                patch.object(helper.site_link, 'load_token', return_value='test-token'), \
+                patch.object(helper, 'my_scopes', return_value={'EU Normal-Alliance'}), \
+                patch.object(helper.site_link, '_call', side_effect=[IncompleteRead(b'', 42), {'account':'abc'}]), \
+                patch.object(helper.time, 'monotonic', return_value=100) as clock:
+            with self.assertRaises(helper.SyncError):
+                session.sync()
+            self.assertTrue(session.state['site']['error'])
+            self.assertFalse(session.due())
+            clock.return_value += 60
+            self.assertTrue(session.due())
+            self.assertEqual(session.sync(), 3)
+            self.assertEqual(community.call_args.kwargs['paths'], [])
+            self.assertNotIn('error', session.state['site'])
+            self.assertFalse(session.due())
+
+    def test_truncated_community_download_keeps_the_site_available_and_retries(self):
+        session = self.session()
+        with patch.object(helper, 'community_market', return_value=True), patch.object(helper, 'check_addon'), \
+                patch.object(helper, 'download_shared', side_effect=IncompleteRead(b'', 42)), \
+                patch.object(session, 'site_pass') as site:
+            with self.assertRaisesRegex(helper.SyncError, 'Community download'):
+                session.sync()
+        site.assert_called_once_with()
+        self.assertTrue(session.due(now=session.retry_at + 1))
 
     def test_save_during_transfer_is_detected_on_the_next_pass(self):
         session = self.session()
@@ -262,6 +339,47 @@ class SyncSessionTests(unittest.TestCase):
             session.sync()
         self.assertFalse(session.due())
         self.assertEqual(sync.call_count, 1)
+
+    def test_forever_roster_changes_refresh_prices_without_reuploading_unchanged_saves(self):
+        game = self.game / '_forever_'
+        account = game / 'WTF/Account/PrivateAccount'
+        saved = account / 'SavedVariables/ForeverFlip.lua'
+        saved.parent.mkdir(parents=True)
+        saved.write_text('ForeverFlipData={chars={["EU Normal-First"]={homeScope="EU Normal-Alliance"},'
+                         '["US PvP-Second"]={homeScope="US PvP-Horde"}}}')
+        first, second = account / '93/First-Surname', account / '93/Second-Surname'
+        first.mkdir(parents=True)
+        session = helper.SyncSession(game, 'owner/repo', {}, self.state_path, 'token', True)
+        eu = {'EU Normal-Alliance', 'EU Normal-Neutral'}
+        us = {'US PvP-Horde', 'US PvP-Neutral'}
+        markets = []
+        with patch.object(helper, 'run_once', return_value=0) as community, \
+                patch.object(session, 'site_pass', side_effect=lambda: markets.append(helper.my_scopes(game))):
+            session.sync()
+            self.assertEqual(community.call_args.kwargs['paths'], [saved])
+            self.assertEqual(markets[-1], eu)
+            (first / 'config-cache.wtf').touch()
+            with patch.object(pathlib.Path, 'open', side_effect=AssertionError('idle poll read a save')):
+                self.assertFalse(session.due())
+                second.mkdir()
+                self.assertTrue(session.due())
+            session.sync()
+            self.assertEqual(community.call_args.kwargs['paths'], [])
+            self.assertTrue(community.call_args.kwargs['download'])
+            self.assertEqual(markets[-1], eu | us)
+            second.rmdir()
+            self.assertTrue(session.due())
+            session.sync()
+            self.assertEqual(markets[-1], eu)
+            self.assertEqual(community.call_args.kwargs['paths'], [])
+            self.assertFalse(session.due())
+            saved.unlink()
+            self.assertTrue(session.due())
+            session.sync()
+            self.assertEqual(markets, [eu, eu | us, eu, set()])
+            self.assertTrue(community.call_args.kwargs['download'])
+            self.assertFalse(session.due())
+        self.assertEqual(json.loads(self.state_path.read_text()), {})
 
     def test_upload_failure_still_allows_community_prices_to_download(self):
         with patch.object(helper, 'follow_uploads'), \
@@ -323,26 +441,26 @@ if __name__ == '__main__':
 
 class SavedFileReadingTests(unittest.TestCase):
     def saved(self, tmp, text):
-        path = pathlib.Path(tmp) / 'WTF' / 'Account' / 'A' / 'SavedVariables' / 'AuctionCodex.lua'
+        path = pathlib.Path(tmp) / 'WTF' / 'Account' / 'A' / 'SavedVariables' / 'ForeverFlip.lua'
         path.parent.mkdir(parents=True)
         path.write_text(text, encoding='utf-8')
         return path
 
     def test_retail_houses_are_among_the_players_houses(self):
         with tempfile.TemporaryDirectory() as tmp:
-            path = self.saved(tmp, 'AuctionCodexData = {\n["markets"] = {\n["Silvermoon-Server"] = {\n},\n'
+            path = self.saved(tmp, 'ForeverFlipData = {\n["markets"] = {\n["Silvermoon-Server"] = {\n},\n'
                                    '["Realm-Horde"] = {\n},\n["Not-A-House"] = {\n},\n},\n}\n')
             self.assertEqual(helper.my_scopes(pathlib.Path(tmp)), {'Silvermoon-Server', 'Realm-Horde'})
             # read again when the file changes
-            path.write_text('AuctionCodexData = {["Мураш-Alliance"] = {}}\n', encoding='utf-8')
+            path.write_text('ForeverFlipData = {["Мураш-Alliance"] = {}}\n', encoding='utf-8')
             os.utime(path, ns=(path.stat().st_atime_ns, path.stat().st_mtime_ns + 10 ** 9))
             self.assertEqual(helper.my_scopes(pathlib.Path(tmp)), {'Мураш-Alliance'})
 
     def test_only_the_raw_scans_part_of_the_file_is_read(self):
         with tempfile.TemporaryDirectory() as tmp:
-            path = self.saved(tmp, 'AuctionCodexData = {"AuctionCodexRaw = 1"}\nAuctionCodexRaw = {\n}\n')
-            self.assertEqual(helper.raw_section(path), 'AuctionCodexRaw = {\n}\n')
-            path.write_text('AuctionCodexRaw = {}\n', encoding='utf-8')
-            self.assertEqual(helper.raw_section(path), 'AuctionCodexRaw = {}\n')
-            path.write_text('AuctionCodexData = {}\n', encoding='utf-8')
+            path = self.saved(tmp, 'ForeverFlipData = {"ForeverFlipRaw = 1"}\nForeverFlipRaw = {\n}\n')
+            self.assertEqual(helper.raw_section(path), 'ForeverFlipRaw = {\n}\n')
+            path.write_text('ForeverFlipRaw = {}\n', encoding='utf-8')
+            self.assertEqual(helper.raw_section(path), 'ForeverFlipRaw = {}\n')
+            path.write_text('ForeverFlipData = {}\n', encoding='utf-8')
             self.assertEqual(helper.raw_section(path), '')

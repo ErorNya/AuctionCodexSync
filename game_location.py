@@ -1,4 +1,4 @@
-"""Bounded discovery of the game clients Auction Codex runs in: WoW Forever and WoW Retail.
+"""Bounded discovery of the game clients Forever Flip runs in: WoW Forever and WoW Retail.
 Classic, PTR and beta folders are never taken for them."""
 
 from __future__ import annotations
@@ -128,7 +128,7 @@ def running_locations() -> list[str]:
 def common_locations() -> list[pathlib.Path]:
     roots = [pathlib.Path.cwd(), pathlib.Path(sys.executable).parent]
     roots.extend(pathlib.Path(p) for p in GAME_PATHS)
-    given = os.environ.get('ACX_GAME') or os.environ.get('FF_GAME')  # FF_GAME: the name before the rename
+    given = os.environ.get('FF_GAME')
     if given:
         roots.insert(0, pathlib.Path(given))
     if os.name == 'nt':

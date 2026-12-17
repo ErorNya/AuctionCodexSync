@@ -12,10 +12,10 @@ from unittest.mock import patch
 from test_addon import SETUP, runtime
 
 import aggregate
-import acxscan
+import ffscan
 
 RAW = SETUP + '''enableTimeLeft()
-local F=AuctionCodex
+local F=ForeverFlip
 F.db.settings.rawScans=true
 fullScan()
 '''
@@ -48,14 +48,14 @@ def to_python(lua, value):
 
 
 def saved_variables(lua):
-    return 'AuctionCodexRaw = ' + lua_literal(to_python(lua, lua.eval('AuctionCodexRaw'))) + '\n'
+    return 'ForeverFlipRaw = ' + lua_literal(to_python(lua, lua.eval('ForeverFlipRaw'))) + '\n'
 
 
 class AddonCaptureTests(unittest.TestCase):
     def test_every_auction_is_kept_in_scan_order(self):
         lua = runtime()
         lua.execute(RAW)
-        scan = lua.eval('AuctionCodexRaw.scans[1]')
+        scan = lua.eval('ForeverFlipRaw.scans[1]')
         self.assertEqual(scan.scope, 'Realm-Alliance')
         self.assertEqual(scan.count, lua.eval('#auctions'))
         lines = scan.rows.split('\n')
@@ -66,79 +66,79 @@ class AddonCaptureTests(unittest.TestCase):
     def test_only_the_last_scans_are_kept(self):
         lua = runtime()
         lua.execute(RAW + '''for i=1,12 do now=now+901;F.db.lastScan=0;fullScan() end''')
-        self.assertEqual(lua.eval('#AuctionCodexRaw.scans'), 3)
+        self.assertEqual(lua.eval('#ForeverFlipRaw.scans'), 3)
 
     def test_scans_the_helper_uploaded_are_dropped(self):
         lua = runtime()
         lua.execute(RAW + '''now=now+901;F.db.lastScan=0;fullScan()
-        local old=AuctionCodexRaw.scans[2]
-        AuctionCodexShared={uploaded={[old.scope..'@'..old.at]=true},scans={}}
+        local old=ForeverFlipRaw.scans[2]
+        ForeverFlipShared={uploaded={[old.scope..'@'..old.at]=true},scans={}}
         now=now+901;F.db.lastScan=0;fullScan()
-        for _,s in ipairs(AuctionCodexRaw.scans) do assert(s.at~=old.at,'an uploaded scan is not kept') end''')
+        for _,s in ipairs(ForeverFlipRaw.scans) do assert(s.at~=old.at,'an uploaded scan is not kept') end''')
 
     def test_nothing_is_kept_with_the_setting_off(self):
         lua = runtime()
-        lua.execute(SETUP + '''assert(AuctionCodex.db.settings.rawScans, 'kept for the helper by default')
-        AuctionCodex.db.settings.rawScans = false
+        lua.execute(SETUP + '''assert(ForeverFlip.db.settings.rawScans, 'kept for the helper by default')
+        ForeverFlip.db.settings.rawScans = false
         fullScan()''')
-        self.assertIsNone(lua.eval('AuctionCodexRaw'))
+        self.assertIsNone(lua.eval('ForeverFlipRaw'))
 
 
 class HelperFormatTests(unittest.TestCase):
     def test_saved_variables_round_trip(self):
         lua = runtime()
         lua.execute(RAW)
-        scans = acxscan.scans_from_saved_variables(saved_variables(lua))
+        scans = ffscan.scans_from_saved_variables(saved_variables(lua))
         self.assertEqual(len(scans), 1)
         scan = scans[0]
         self.assertEqual((scan.scope, scan.realm, scan.faction), ('Realm-Alliance', 'Realm', 'Alliance'))
         self.assertEqual(len(scan.rows), lua.eval('#auctions'))
-        back = acxscan.decode_raw(acxscan.encode_raw(scan))
+        back = ffscan.decode_raw(ffscan.encode_raw(scan))
         self.assertEqual(back.rows, scan.rows)
         self.assertEqual(back.rows[0].key(), 'c:10')
 
     def test_reader_handles_comments_escapes_and_nesting(self):
-        data = acxscan.lua_assignments('-- comment\nA = {\n\t["x"] = "a\\"b\\n\\092", -- note\n\t{ 1, 2.5, true, nil, }, -- [1]\n}\nB = 3\n')
+        data = ffscan.lua_assignments('-- comment\nA = {\n\t["x"] = "a\\"b\\n\\092", -- note\n\t{ 1, 2.5, true, nil, }, -- [1]\n}\nB = 3\n')
         self.assertEqual(data['A']['x'], 'a"b\n\\')
         self.assertEqual(data['A'][1], [1, 2.5, True, None])
         self.assertEqual(data['B'], 3)
 
     def test_numbers_lua_wrote_in_exponent_form_are_read(self):
         # Lua 5.1 writes more than 14 digits as 1.2e+14: a Retail stack of 3000 at 4 million gold
-        rows = acxscan.parse_rows('237359,3000,1.200000225e+14,0,0,3,0,c,\nnot,a,row,0,0,3,0,c,\n5,1,100,,,,0,i,')
+        rows = ffscan.parse_rows('237359,3000,1.200000225e+14,0,0,3,0,c,\nnot,a,row,0,0,3,0,c,\n5,1,100,,,,0,i,')
         self.assertEqual(rows[0].buyout, 120000022500000)
         self.assertIsNone(rows[1])
         self.assertEqual((rows[2].item, rows[2].min_bid, rows[2].band), (5, None, None))
 
     def test_a_global_is_found_only_at_the_start_of_a_line(self):
-        text = 'A = {x = "\\nAuctionCodexRaw = 1"}\nAuctionCodexRawOld = 2\nAuctionCodexRaw = {3}\n'
-        self.assertEqual(acxscan.lua_assignment(text, 'AuctionCodexRaw'), [3])
-        self.assertEqual(acxscan.lua_assignment('AuctionCodexRaw = 5\n', 'AuctionCodexRaw'), 5)
-        self.assertIsNone(acxscan.lua_assignment('AuctionCodexRawOld = 2\n', 'AuctionCodexRaw'))
-        self.assertIsNone(acxscan.lua_assignment('', 'AuctionCodexRaw'))
+        text = 'A = {x = "\\nForeverFlipRaw = 1"}\nForeverFlipRawOld = 2\nForeverFlipRaw = {3}\n'
+        self.assertEqual(ffscan.lua_assignment(text, 'ForeverFlipRaw'), [3])
+        self.assertEqual(ffscan.lua_assignment('ForeverFlipRaw = 5\n', 'ForeverFlipRaw'), 5)
+        self.assertIsNone(ffscan.lua_assignment('ForeverFlipRawOld = 2\n', 'ForeverFlipRaw'))
+        self.assertIsNone(ffscan.lua_assignment('', 'ForeverFlipRaw'))
 
     def test_strings_with_every_kind_of_escape(self):
-        data = acxscan.lua_assignments('A = "a\\65\\0661\\\\\\\n\\q\\t\'"\nB = \'x\\\'y"\'\nC = ""\n')
+        data = ffscan.lua_assignments('A = "a\\65\\0661\\\\\\\n\\q\\t\'"\nB = \'x\\\'y"\'\nC = ""\n')
         self.assertEqual(data, {'A': 'aAB1\\\nq\t\'', 'B': 'x\'y"', 'C': ''})
-        with self.assertRaises(acxscan.LuaError):
-            acxscan.lua_assignments('A = "never closed\\"\n')
+        with self.assertRaises(ffscan.LuaError):
+            ffscan.lua_assignments('A = "never closed\\"\n')
 
     def test_usual_price_matches_the_addon(self):
         lua = runtime()
         lots = [(60, 15), (150, 20), (153, 4), (300, 1), (95.5, 7)]
         lua.execute('buckets={}')
         for unit, qty in lots:
-            lua.execute(f'AuctionCodex.Market.bucketAdd(buckets,{unit},{qty})')
-        lua.execute('usual=AuctionCodex.Market.bucketValue(buckets)')
-        self.assertEqual(acxscan.usual_price(lots), lua.eval('usual'))
+            lua.execute(f'ForeverFlip.Market.bucketAdd(buckets,{unit},{qty})')
+        lua.execute('usual=ForeverFlip.Market.bucketValue(buckets)')
+        self.assertEqual(ffscan.usual_price(lots), lua.eval('usual'))
 
     def test_summary_is_read_by_the_addon(self):
         lua = runtime()
         lua.execute(RAW)
-        scan = acxscan.scans_from_saved_variables(saved_variables(lua))[0]
+        scan = ffscan.scans_from_saved_variables(saved_variables(lua))[0]
         scan.at += 600  # another player's scan ten minutes later
-        text = acxscan.encode_summary(scan.scope, scan.at, acxscan.summarize(scan))
-        snap = lua.eval('AuctionCodex.Share.decode')(text)
+        text = ffscan.encode_summary(scan.scope, scan.at, ffscan.summarize(scan))
+        snap = lua.eval('ForeverFlip.Share.decode')(text)
         self.assertEqual(snap.scope, 'Realm-Alliance')
         items = {snap['items'][i]['key']: snap['items'][i] for i in range(1, len(snap['items']) + 1)}
         self.assertEqual(items['c:10'].min, 60)
@@ -147,12 +147,12 @@ class HelperFormatTests(unittest.TestCase):
     def test_shared_data_file_is_imported_by_the_addon(self):
         lua = runtime()
         lua.execute(RAW)
-        scan = acxscan.scans_from_saved_variables(saved_variables(lua))[0]
+        scan = ffscan.scans_from_saved_variables(saved_variables(lua))[0]
         scan.at += 600
-        text = acxscan.encode_summary(scan.scope, scan.at, acxscan.summarize(scan))
-        lua.execute(acxscan.lua_data_file([text], time.time()))
-        self.assertEqual(lua.eval('AuctionCodex.Raw.importCommunity()'), 1)
-        self.assertEqual(lua.eval("AuctionCodex.Data.market(AuctionCodex.db,'Realm-Alliance').history['c:10'].shared.from"),
+        text = ffscan.encode_summary(scan.scope, scan.at, ffscan.summarize(scan))
+        lua.execute(ffscan.lua_data_file([text], time.time()))
+        self.assertEqual(lua.eval('ForeverFlip.Raw.importCommunity()'), 1)
+        self.assertEqual(lua.eval("ForeverFlip.Data.market(ForeverFlip.db,'Realm-Alliance').history['c:10'].shared.from"),
                          'community')
 
 
@@ -162,29 +162,29 @@ class UpdateNoticeTests(unittest.TestCase):
     def notice(self, version, beta=False):
         lua = runtime()
         lua.execute(SETUP)
-        lua.execute(acxscan.lua_data_file([], time.time(), [], None,
+        lua.execute(ffscan.lua_data_file([], time.time(), [], None,
                                          {'version': version, 'beta': beta, 'page': 'https://x'}))
-        lua.execute('AuctionCodex.Raw.announceUpdate()')
-        last = lua.eval('AuctionCodex.Log.history[#AuctionCodex.Log.history]')
+        lua.execute('ForeverFlip.Raw.announceUpdate()')
+        last = lua.eval('ForeverFlip.Log.history[#ForeverFlip.Log.history]')
         return lua, last and last.text
 
     def test_a_newer_release_is_said_in_the_chat_and_the_status(self):
         lua, text = self.notice('99.0.0')
-        self.assertIn('Auction Codex 99.0.0 is out', text)
-        self.assertEqual(lua.eval('AuctionCodex.Raw.update().version'), '99.0.0')
-        self.assertIn('Update 99.0.0 available', lua.eval('AuctionCodex.UI.updateNote()'))
+        self.assertIn('Forever Flip 99.0.0 is out', text)
+        self.assertEqual(lua.eval('ForeverFlip.Raw.update().version'), '99.0.0')
+        self.assertIn('Update 99.0.0 available', lua.eval('ForeverFlip.UI.updateNote()'))
 
     def test_the_same_or_an_older_release_says_nothing(self):
         for version in ('3.0.0', '2.9.9', '3.0.0-beta.4', 'junk'):
             with self.subTest(version=version):
                 lua, text = self.notice(version)
                 self.assertNotIn('is out', text or '')
-                self.assertIsNone(lua.eval('AuctionCodex.Raw.update()'))
+                self.assertIsNone(lua.eval('ForeverFlip.Raw.update()'))
 
     def test_versions_compare_by_stage(self):
         lua = runtime()
         lua.execute(SETUP)
-        newer = lua.eval('AuctionCodex.Util.versionNewer')
+        newer = lua.eval('ForeverFlip.Util.versionNewer')
         self.assertTrue(newer('3.0.1', '3.0.0'))
         self.assertTrue(newer('3.1.0-beta.1', '3.0.0'))
         self.assertTrue(newer('3.1.0', '3.1.0-rc.1'))
@@ -197,54 +197,54 @@ class UpdateNoticeTests(unittest.TestCase):
     def test_the_data_file_without_a_release_still_reads(self):
         lua = runtime()
         lua.execute(SETUP)
-        lua.execute(acxscan.lua_data_file([], time.time(), ['a@1'], {'R-A': {'checked_at': 5}}))
-        self.assertIsNone(lua.eval('AuctionCodex.Raw.update()'))
-        self.assertTrue(lua.eval("AuctionCodexShared.uploaded['a@1']"))
+        lua.execute(ffscan.lua_data_file([], time.time(), ['a@1'], {'R-A': {'checked_at': 5}}))
+        self.assertIsNone(lua.eval('ForeverFlip.Raw.update()'))
+        self.assertTrue(lua.eval("ForeverFlipShared.uploaded['a@1']"))
 
 
 class SealTests(unittest.TestCase):
     def saved(self):
         lua = runtime()
         lua.execute(RAW)
-        return lua, acxscan.scans_from_saved_variables(saved_variables(lua))[0]
+        return lua, ffscan.scans_from_saved_variables(saved_variables(lua))[0]
 
     def test_python_computes_the_addons_seal(self):
         _, scan = self.saved()
         self.assertIsNotNone(scan.seal)
-        self.assertEqual(acxscan.compute_seal(scan), scan.seal)
+        self.assertEqual(ffscan.compute_seal(scan), scan.seal)
 
     def test_the_seal_survives_the_upload_file(self):
         _, scan = self.saved()
-        back = acxscan.decode_raw(acxscan.encode_raw(scan))
+        back = ffscan.decode_raw(ffscan.encode_raw(scan))
         self.assertEqual((back.seal, back.text), (scan.seal, scan.text))
-        self.assertEqual(acxscan.compute_seal(back), back.seal)
+        self.assertEqual(ffscan.compute_seal(back), back.seal)
 
     def test_the_fast_hash_is_the_addons_hash(self):
         def slow(data):
             h = 0
             for b in data:
-                h = (h * 31 + b) % acxscan.SEAL_MOD
+                h = (h * 31 + b) % ffscan.SEAL_MOD
             return h
         for data in (b'', b'a', b'10,5,300,0,0,3,0,c,', 'Клинок,é'.encode('utf-8'), bytes(range(256)) * 50):
-            self.assertEqual(acxscan._hash(data), slow(data))
+            self.assertEqual(ffscan._hash(data), slow(data))
 
     def test_any_change_breaks_the_seal(self):
         _, scan = self.saved()
-        text = acxscan.encode_raw(scan)
+        text = ffscan.encode_raw(scan)
         for old, new in [(',300,', ',299,'), ('|Realm-Alliance|', '|Realm-Horde|'), ('10,5,300', '10,50,300')]:
-            changed = acxscan.decode_raw(text.replace(old, new, 1))
-            self.assertNotEqual(acxscan.compute_seal(changed), changed.seal, old)
-        added = acxscan.decode_raw(text.replace('|' + str(len(scan.rows)) + '|', '|' + str(len(scan.rows) + 1) + '|', 1)
+            changed = ffscan.decode_raw(text.replace(old, new, 1))
+            self.assertNotEqual(ffscan.compute_seal(changed), changed.seal, old)
+        added = ffscan.decode_raw(text.replace('|' + str(len(scan.rows)) + '|', '|' + str(len(scan.rows) + 1) + '|', 1)
                                   + '\n10,5,1,0,0,3,0,c,')
-        self.assertNotEqual(acxscan.compute_seal(added), added.seal)
+        self.assertNotEqual(ffscan.compute_seal(added), added.seal)
 
 
 def make_scan(at, prices, scope='Realm-Alliance', seal=True):
-    s = acxscan.RawScan(scope=scope, at=at, realm=scope.split('-')[0], faction=scope.split('-')[1], addon='1.1.0')
-    s.rows = [acxscan.Auction(item=item, count=count, buyout=buyout, min_bid=0, bid=0, band=3, own=False,
+    s = ffscan.RawScan(scope=scope, at=at, realm=scope.split('-')[0], faction=scope.split('-')[1], addon='1.1.0')
+    s.rows = [ffscan.Auction(item=item, count=count, buyout=buyout, min_bid=0, bid=0, band=3, own=False,
                              kind='c', name='') for item, count, buyout in prices]
     if seal:
-        s.seal = acxscan.compute_seal(s)
+        s.seal = ffscan.compute_seal(s)
     return s
 
 
@@ -256,23 +256,23 @@ def market(extra=()):
 class CheckTests(unittest.TestCase):
     def test_check_refuses_bad_scans(self):
         now = time.time()
-        self.assertIsNone(acxscan.check(make_scan(int(now), market()), now))
-        self.assertIn('7 days', acxscan.check(make_scan(int(now) - 8 * 86400, market()), now))
-        self.assertIn('future', acxscan.check(make_scan(int(now) + 3600, market()), now))
-        self.assertIn('number', acxscan.check(make_scan(int(now), market()[:3]), now))
-        self.assertIn('seal', acxscan.check(make_scan(int(now), market(), seal=False), now))
-        self.assertIn('name', acxscan.check(make_scan(int(now), market(), scope='Realm-Pirates'), now))
+        self.assertIsNone(ffscan.check(make_scan(int(now), market()), now))
+        self.assertIn('7 days', ffscan.check(make_scan(int(now) - 8 * 86400, market()), now))
+        self.assertIn('future', ffscan.check(make_scan(int(now) + 3600, market()), now))
+        self.assertIn('number', ffscan.check(make_scan(int(now), market()[:3]), now))
+        self.assertIn('seal', ffscan.check(make_scan(int(now), market(), seal=False), now))
+        self.assertIn('name', ffscan.check(make_scan(int(now), market(), scope='Realm-Pirates'), now))
         bad = make_scan(int(now), market())
         bad.rows[0].buyout = 1
-        self.assertIn('changed', acxscan.check(bad, now))
+        self.assertIn('changed', ffscan.check(bad, now))
         silly = make_scan(int(now), market([(5, 50000, 1)]))
-        self.assertIn('implausible', acxscan.check(silly, now))
+        self.assertIn('implausible', ffscan.check(silly, now))
         # a Retail stack of 3000 at 4 million gold each is real; one item at 200 million gold is not
-        self.assertIsNone(acxscan.check(make_scan(int(now), market([(5, 3000, 120000022500000)])), now))
-        self.assertIn('implausible', acxscan.check(make_scan(int(now), market([(5, 1, 2 * 10 ** 12)])), now))
+        self.assertIsNone(ffscan.check(make_scan(int(now), market([(5, 3000, 120000022500000)])), now))
+        self.assertIn('implausible', ffscan.check(make_scan(int(now), market([(5, 1, 2 * 10 ** 12)])), now))
         # Retail lists a commodity's units in one row; WoW Forever never has a stack of 19000
-        self.assertIsNone(acxscan.check(make_scan(int(now), market([(5, 19000, 10 ** 9)]), scope='Silvermoon-Server'), now))
-        self.assertIn('implausible', acxscan.check(make_scan(int(now), market([(5, 19000, 10 ** 9)])), now))
+        self.assertIsNone(ffscan.check(make_scan(int(now), market([(5, 19000, 10 ** 9)]), scope='Silvermoon-Server'), now))
+        self.assertIn('implausible', ffscan.check(make_scan(int(now), market([(5, 19000, 10 ** 9)])), now))
 
 
 class FakeHub:
@@ -288,10 +288,10 @@ class FakeHub:
         import base64
         import gzip
         import hashlib
-        packed = gzip.compress(acxscan.encode_raw(scan).encode(), mtime=0)
+        packed = gzip.compress(ffscan.encode_raw(scan).encode(), mtime=0)
         digest = hashlib.sha256(packed).hexdigest()
         if tamper:
-            packed = gzip.compress(tamper(acxscan.encode_raw(scan)).encode(), mtime=0)
+            packed = gzip.compress(tamper(ffscan.encode_raw(scan)).encode(), mtime=0)
         gist_id = f'{number:020x}'
         self.gists[gist_id] = {'owner': {'login': login}, 'files': {
             'scan.001.b64': {'content': base64.b64encode(packed).decode(), 'size': 10, 'truncated': False}}}
@@ -479,7 +479,7 @@ class AggregatorTests(unittest.TestCase):
         hub.add_upload(fake, 'Mallory', 2)
         result = self.run_aggregator(hub, self.data, self.now)
         self.assertEqual(result[2]['status'], 'confirmed')
-        line = [l for l in self.summary() if l.split('|')[2] == acxscan.enc36(self.now - 60)][0]
+        line = [l for l in self.summary() if l.split('|')[2] == ffscan.enc36(self.now - 60)][0]
         self.assertNotIn('c:7,', line)
         self.assertIn('c:6,', line)
 
@@ -526,10 +526,14 @@ class AggregatorTests(unittest.TestCase):
     def test_summaries_keep_the_newest_and_skip_the_same_server_scan(self):
         shared = self.data / 'shared'
         shared.mkdir()
-        items = acxscan.summarize(make_scan(self.now, market()))
+        items = ffscan.summarize(make_scan(self.now, market()))
         for k in range(14):
             self.assertTrue(aggregate.add_summary(shared, 'Realm-Alliance', self.now + k * 900, items))
         self.assertFalse(aggregate.add_summary(shared, 'Realm-Alliance', self.now + 13 * 900 + 30, items))
+        # A late upload can be archived without entering the newest twelve.
+        before = self.summary()
+        self.assertFalse(aggregate.add_summary(shared, 'Realm-Alliance', self.now - 900, items))
+        self.assertEqual(self.summary(), before)
         lines = self.summary()
         self.assertEqual(len(lines), aggregate.KEEP)
         self.assertEqual(int(lines[0].split('|')[2], 36), self.now + 13 * 900)
@@ -540,16 +544,16 @@ class AggregatorTests(unittest.TestCase):
 class HelperTests(unittest.TestCase):
     def test_package_splits_and_rebuilds_the_file(self):
         import base64
-        import auctioncodex_sync
+        import foreverflip_sync
         scan = make_scan(int(time.time()), market())
-        auctioncodex_sync.PART, old = 100, auctioncodex_sync.PART
+        foreverflip_sync.PART, old = 100, foreverflip_sync.PART
         try:
-            packed, parts = auctioncodex_sync.package(scan)
+            packed, parts = foreverflip_sync.package(scan)
         finally:
-            auctioncodex_sync.PART = old
+            foreverflip_sync.PART = old
         self.assertGreater(len(parts), 1)
         self.assertEqual(base64.b64decode(''.join(parts[n] for n in sorted(parts))), packed)
-        body = auctioncodex_sync.issue_body(scan, 'a' * 64, 'b' * 32)
+        body = foreverflip_sync.issue_body(scan, 'a' * 64, 'b' * 32)
         fields = aggregate.parse_issue(body)
         self.assertEqual((fields['gist'], fields['sha256'], fields['scope']), ('b' * 32, 'a' * 64, 'Realm-Alliance'))
 

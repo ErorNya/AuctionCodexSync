@@ -1,13 +1,14 @@
-"""Auction Codex Sync: several game installations as profiles, and the beta channel chosen from the
+"""Forever Flip Sync: several game installations as profiles, and the beta channel chosen from the
 installed build when the player never chose one (T09, T15)."""
 
 __import__('_setup')  # this repository and the addon's test helpers on the path
 import pathlib
 import tempfile
 import unittest
+from unittest.mock import patch
 
 import addon_update
-import auctioncodex_sync as helper
+import foreverflip_sync as helper
 import profiles
 
 
@@ -61,6 +62,92 @@ class ProfileTests(unittest.TestCase):
         self.assertEqual(profiles.client_info(self.root / 'nothing')['version'], None)
 
 
+class ForeverScopeTests(unittest.TestCase):
+    def setUp(self):
+        self.game = pathlib.Path(self.enterContext(tempfile.TemporaryDirectory())) / '_forever_'
+        self.accounts = self.game / 'WTF/Account'
+
+    def save(self, account, body, addon='ForeverFlip'):
+        path = self.accounts / account / 'SavedVariables' / (addon + '.lua')
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(f'{addon}Data = {body}', encoding='utf-8-sig')
+        return path
+
+    def test_multiple_accounts_without_a_scan_and_removal_of_a_character(self):
+        first = self.accounts / 'A' / '93' / 'Player-Family'
+        first.mkdir(parents=True)
+        (self.accounts / 'B' / '93' / 'Друг-Фамилия').mkdir(parents=True)
+        self.save('A', '''{chars={
+          ["EU Normal-Player"]={homeScope="EU Normal (HC)-Alliance"},
+          ["US Roleplay-Друг"]={homeScope="US Roleplay-Horde"}
+        }, markets={["EU Normal-Horde"]={}, ["EU Normal-Alliance"]={}, ["TW PvP-Neutral"]={}}}''')
+        self.save('B', '''{chars={
+          ["US Roleplay PvP-Друг"]={homeScope="US Roleplay PvP-Horde"},
+          ["US Normal-Player"]={homeScope="US Normal-Alliance"}
+        }}''')
+        before = {'EU Normal (HC)-Alliance', 'US Roleplay PvP-Horde'}
+        self.assertEqual(profiles.forever_scopes(self.game), before)
+        with patch.object(pathlib.Path, 'open', side_effect=AssertionError('unchanged save')):
+            self.assertEqual(profiles.forever_scopes(self.game), before)
+        first.rmdir()
+        self.assertEqual(profiles.forever_scopes(self.game), {'US Roleplay PvP-Horde'})
+
+    def test_only_the_current_home_and_its_own_neutral_operations(self):
+        self.save('A', '''{chars={
+          ["EU Normal-One"]={homeScope="EU Normal-Alliance",
+            ownedSnapshots={["EU Normal-Neutral"]={}, ["EU Normal (HC)-Alliance"]={}},
+            journal={{scope="TW PvP-Horde"}}},
+          ["US PvP-Two"]={homeScope="US PvP-Horde"}
+        }, markets={["TW PvP-Horde"]={}, ["US PvP-Neutral"]={}}}''')
+        self.assertEqual(profiles.forever_scopes(self.game), {
+            'EU Normal-Alliance', 'EU Normal-Neutral', 'US PvP-Horde'})
+
+    def test_market_only_save_and_a_broken_account(self):
+        saved = self.save('A', '''{["markets"]={["EU Normal-Alliance"]={}, ["EU Normal-Neutral"]={},
+            ["?-Alliance"]={}, ["Silvermoon-Server"]={}, ["EU unknown (HC)-Horde"]={}},
+            ["other"]={["TW PvP-Alliance"]={}}}''')
+        self.save('B', '{chars={["EU Normal-Broken"]={homeScope="EU Normal-Horde"},')
+        self.assertEqual(profiles.forever_scopes(self.game), {'EU Normal-Alliance', 'EU Normal-Neutral'})
+        saved.write_text('ForeverFlipData={markets={["US PvP-Horde"]={}}}')
+        self.assertEqual(profiles.forever_scopes(self.game), {'US PvP-Horde'})
+        retail = self.game.with_name('_retail_')
+        self.game.rename(retail)
+        self.assertEqual(profiles.forever_scopes(retail), set())
+
+    def test_owner_and_named_directory_both_constrain_the_market(self):
+        (self.accounts / 'A' / 'EU Normal' / 'Player').mkdir(parents=True)
+        self.save('A', '''{chars={
+          ["EU Normal-Player"]={homeScope="US PvP-Horde"},
+          ["US PvP-Player"]={homeScope="US PvP-Horde"}
+        }, markets={["US PvP-Horde"]={}, ["EU Normal (HC)-Alliance"]={}}}''')
+        self.assertEqual(profiles.forever_scopes(self.game), {'EU Normal (HC)-Alliance'})
+
+    def test_large_legacy_save_only_uses_direct_market_keys(self):
+        (self.accounts / 'A' / 'EU PvP' / 'Player').mkdir(parents=True)
+        self.save('A', '''{
+["markets"] = {
+["EU PvP-Alliance"] = {
+["history"] = {
+["EU PvP-Horde"] = {
+},
+},
+},
+["US PvP-Alliance"] = {
+},
+},
+["other"] = {
+["EU PvP-Neutral"] = {
+},
+},
+["data"] = "''' + 'a' * 2_000_000 + '"\n}\n')
+        self.assertEqual(profiles.forever_scopes(self.game), {'EU PvP-Alliance'})
+
+    def test_opaque_ids_alone_never_select_a_market(self):
+        (self.accounts / 'A' / '93' / 'Player-Family').mkdir(parents=True)
+        (self.accounts / 'A' / 'character-list-order.txt').write_text('Version: 2\n137 1000-0011AABB 1\n')
+        self.assertEqual(profiles.forever_scopes(self.game), set())
+
+
 class BetaChannelTests(unittest.TestCase):
     def test_an_installed_beta_chooses_the_beta_channel_until_the_player_chooses(self):
         self.assertEqual(addon_update.channel({}, '2.3.0-beta.1'), (True, True))
@@ -79,14 +166,19 @@ class BetaChannelTests(unittest.TestCase):
         self.assertFalse(helper.apply_beta_choice(config, {'beta_auto': True}))
         self.assertFalse(helper.apply_beta_choice({}, {'beta_auto': False}))
 
+    def test_late_beta_check_is_ignored_after_the_player_chose_stable(self):
+        config = {'beta': False, 'beta_by_user': True}
+        self.assertFalse(helper.apply_beta_choice(config, {'beta_auto': True}))
+        self.assertEqual(config, {'beta': False, 'beta_by_user': True})
+
     def test_check_addon_reads_the_toc_and_offers_betas(self):
         with tempfile.TemporaryDirectory() as tmp:
             game = pathlib.Path(tmp)
             folder = addon_update.addon_folder(game)
             folder.mkdir(parents=True)
-            (folder / 'AuctionCodex.toc').write_text('## Interface: 16001\n## Version: 2.3.0-beta.1\n', encoding='utf-8')
+            (folder / 'ForeverFlip.toc').write_text('## Interface: 16001\n## Version: 2.3.0-beta.1\n', encoding='utf-8')
             releases = [{'tag_name': 'v2.3.0-beta.2', 'prerelease': True,
-                         'assets': [{'name': 'AuctionCodex-2.3.0-beta.2.zip', 'browser_download_url': 'https://github.com/x'}]}]
+                         'assets': [{'name': 'ForeverFlip-2.3.0-beta.2.zip', 'browser_download_url': 'https://github.com/x'}]}]
             original = addon_update.fetch_releases
             addon_update.fetch_releases = lambda *a, **k: releases
             try:
@@ -106,9 +198,9 @@ class BetaChannelTests(unittest.TestCase):
             game = pathlib.Path(tmp)
             folder = addon_update.addon_folder(game)
             folder.mkdir(parents=True)
-            (folder / 'AuctionCodex.toc').write_text('## Interface: 16001\n## Version: 3.0.0\n', encoding='utf-8')
+            (folder / 'ForeverFlip.toc').write_text('## Interface: 16001\n## Version: 3.0.0\n', encoding='utf-8')
             releases = [{'tag_name': 'v3.1.0', 'html_url': 'https://github.com/r/releases/tag/v3.1.0',
-                         'assets': [{'name': 'AuctionCodex-3.1.0.zip', 'browser_download_url': 'https://github.com/x'}]}]
+                         'assets': [{'name': 'ForeverFlip-3.1.0.zip', 'browser_download_url': 'https://github.com/x'}]}]
             original = addon_update.fetch_releases
             addon_update.fetch_releases = lambda *a, **k: releases
             try:

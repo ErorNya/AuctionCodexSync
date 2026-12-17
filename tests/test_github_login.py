@@ -8,7 +8,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-import auctioncodex_sync as helper
+import foreverflip_sync as helper
 import github_login
 
 
@@ -109,7 +109,7 @@ class TokenStorageTests(unittest.TestCase):
 
     def test_the_helpers_sign_in_comes_before_config_and_cli(self):
         github_login.save_token(self.folder, 'from-helper')
-        env = {k: v for k, v in os.environ.items() if k not in ('ACX_GITHUB_TOKEN', 'FF_GITHUB_TOKEN')}
+        env = {k: v for k, v in os.environ.items() if k != 'FF_GITHUB_TOKEN'}
         with patch.object(helper, 'config_dir', return_value=self.folder), patch.dict(os.environ, env, clear=True), \
              patch.object(helper.subprocess, 'run') as cli:
             self.assertEqual(helper.token_source({'token': 'from-config'}), ('from-helper', 'helper'))
@@ -117,10 +117,8 @@ class TokenStorageTests(unittest.TestCase):
             self.assertEqual(helper.token_source({'token': 'from-config'}), ('from-config', 'config'))
             cli.return_value.returncode, cli.return_value.stdout = 0, 'from-cli\n'
             self.assertEqual(helper.token_source({}), ('from-cli', 'gh'))
-        with patch.dict(os.environ, {'ACX_GITHUB_TOKEN': 'from-env'}):
+        with patch.dict(os.environ, {'FF_GITHUB_TOKEN': 'from-env'}, clear=True):
             self.assertEqual(helper.token_source({}), ('from-env', 'environment'))
-        with patch.dict(os.environ, {'FF_GITHUB_TOKEN': 'old-name'}, clear=True):
-            self.assertEqual(helper.token_source({}), ('old-name', 'environment'))
 
 
 class ConsoleLoginTests(unittest.TestCase):
@@ -179,7 +177,7 @@ class WindowTests(unittest.TestCase):
     def test_sharing_needs_a_sign_in(self):
         w = self.window
         self.assertTrue(w.share_button.instate(['disabled']))
-        self.assertEqual(w.login_button.cget('text'), 'Sign in with GitHub')
+        self.assertEqual(w.login_button.cget('text'), 'Sign in')
         w.events.put(('account', ('Danissemo', 'helper')))
         self.pump()
         self.assertFalse(w.share_button.instate(['disabled']))
@@ -189,21 +187,38 @@ class WindowTests(unittest.TestCase):
         self.pump()
         self.assertIn('GitHub CLI', w.account_text.get())
         self.assertFalse(w.login_button.instate(['disabled']), 'the app sign-in can replace the CLI one')
-        self.assertEqual(w.login_button.cget('text'), 'Sign in with GitHub')
+        self.assertEqual(w.login_button.cget('text'), 'Switch account')
+        w.login_running = True
+        w.account_text.set('Waiting for your approval on GitHub…')
+        w.refresh_share_state()
+        self.assertEqual(w.login_button.cget('text'), 'Cancel')
+        self.assertIn('Waiting', w.account_text.get())
+        w.login_running = False
+        w.events.put(('account', ('Danissemo', 'environment')))
+        self.pump()
+        self.assertTrue(w.login_button.disabled, 'the environment token has priority over the app token')
+        self.assertFalse(w.share_button.disabled)
 
     def test_the_code_is_shown_copied_and_signing_in_turns_sharing_on(self):
         w = self.window
         w.login_running = True
-        with patch.object(self.gui.webbrowser, 'open') as browser, patch.object(helper, 'save_json'):
+        with patch.object(self.gui.webbrowser, 'open') as browser, patch.object(helper, 'save_json'), \
+                patch.object(self.root, 'clipboard_clear'), patch.object(self.root, 'clipboard_append') as copied, \
+                patch.object(helper, 'log') as log:
             w.events.put(('login_code', dict(DEVICE)))
             self.pump()
             browser.assert_called_once_with('https://github.com/login/device')
             self.assertEqual(w.code_text.get(), 'ABCD-1234')
             self.assertTrue(w.code_box.winfo_manager(), 'the code is shown')
-            self.assertEqual(self.root.clipboard_get(), 'ABCD-1234')
+            copied.assert_called_once_with('ABCD-1234')
+            w.code_box.button.click()
+            self.assertEqual(copied.call_count, 2)
+            self.assertNotIn('ABCD-1234', str(log.call_args_list))
             self.assertEqual(w.login_button.cget('text'), 'Cancel')
             w.events.put(('signed_in', 'Danissemo'))
             self.pump()
+            self.assertFalse(w.code_box.winfo_manager())
+            self.assertEqual(w.code_text.get(), '')
         self.assertTrue(w.share.get())
         self.assertEqual(w.account, ('Danissemo', 'helper'))
 

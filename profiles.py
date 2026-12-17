@@ -4,7 +4,7 @@ config.json keeps the list in "installs": [{"id", "game"}], and "active" names t
 shows. A profile's client facts (folder flavor such as _forever_, the client version from
 .build.info) are read from its folder, never stored, so a game update is seen at once. Each profile
 has its own sync state (what was shared, the community exchange) and its own addon backups; the
-SavedVariables and the AuctionCodex_Shared addon live in the game folder itself.
+SavedVariables and the ForeverFlip_Shared addon live in the game folder itself.
 
 Older configs had one "game": migrate() turns it into a one-element list whose profile keeps the
 old state.json, so nothing already shared is sent again. "game" is still written for the active
@@ -13,9 +13,12 @@ install, so an older helper started on the same config finds a game.
 
 from __future__ import annotations
 
+import functools
 import ntpath  # game folders are Windows paths, also when the tests run on Linux
 import pathlib
 import re
+
+import ffscan
 
 FIRST = "main"  # the id of the first profile: it keeps the files of the single-install helper
 
@@ -154,3 +157,127 @@ def describe(install: dict) -> str:
     info = client_info(install["game"])
     extra = ", ".join(x for x in (info["flavor"], info["version"]) if x)
     return f'{install["game"]} ({extra})' if extra else install["game"]
+
+
+def _roster(account: pathlib.Path) -> frozenset[tuple[str, str]] | None:
+    """Forever writes <number>/<given name>-<surname>. Neither number nor surname is a ruleset."""
+    names = set()
+    found = False
+    for realm in account.iterdir():
+        if not realm.is_dir() or realm.name == "SavedVariables":
+            continue
+        region_mode = "" if realm.name.isdecimal() else realm.name.removesuffix(" (HC)")
+        if region_mode and not ffscan.site_scope(region_mode + "-Alliance"):
+            continue
+        found = True
+        for character in realm.iterdir():
+            if character.is_dir() and character.name != "SavedVariables":
+                names.add((region_mode, character.name.partition("-")[0].casefold()))
+    # Also support a restored account with just its SavedVariables directory.
+    return frozenset(names) if found else None
+
+
+def roster_fingerprint(account: pathlib.Path) -> int | None:
+    """Local, process-only change detector for the same directories that select prices."""
+    try:
+        return hash(_roster(account))
+    except OSError:
+        return None  # Retry when the directory becomes readable. The save itself did not change.
+
+
+def _scope_realm(scope) -> str | None:
+    if ffscan.site_scope(scope):
+        return scope.rsplit("-", 1)[0].removesuffix(" (HC)")
+    return None
+
+
+def _character_scopes(char: dict, realm: str) -> set[str]:
+    # An owner key omits the Hardcore marker. A homeScope saved on login knows both
+    # that marker and the faction, even if the player last visited a neutral house.
+    home = char.get("homeScope")
+    snapshots = char.get("ownedSnapshots")
+    seen = set(snapshots) if isinstance(snapshots, dict) else set()
+    for field in ("journal", "listings"):
+        rows = char.get(field)
+        if isinstance(rows, (dict, list)):
+            for row in rows.values() if isinstance(rows, dict) else rows:
+                if isinstance(row, dict) and isinstance(row.get("scope"), str):
+                    seen.add(row["scope"])
+    if _scope_realm(home) == realm and not home.endswith("-Neutral"):
+        neutral = home.rsplit("-", 1)[0] + "-Neutral"
+        return {home, neutral} if neutral in seen else {home}
+    return {s for s in seen if _scope_realm(s) == realm}
+
+
+def _legacy_markets(path: pathlib.Path, text: str) -> set[str]:
+    """Only direct keys of markets, never referenced houses in plans, imports or other tables."""
+    if len(text) <= 2_000_000:
+        return set(ffscan.saved_section(text, "markets"))
+    # WoW writes one field per line. Count table boundaries instead of building
+    # millions of history objects when an older save has no character information.
+    markets = set()
+    with path.open(encoding="utf-8-sig", errors="replace") as source:
+        for line in source:
+            if line == '["markets"] = {\n':
+                break
+        depth = 0
+        for line in source:
+            if line.startswith("}"):
+                if depth == 0:
+                    return markets
+                depth -= 1
+            elif line.endswith("{\n"):
+                if depth == 0:
+                    key = re.fullmatch(r'\["([^"]+)"\] = \{\n', line)
+                    if key:
+                        markets.add(key[1])
+                depth += 1
+    return set()
+
+
+@functools.lru_cache(maxsize=32)
+def _account_scopes(path: pathlib.Path, stamp: tuple[int, int], names: frozenset | None) -> frozenset[str]:
+    """Cache only the selected markets. Leave the large price tables out of the Lua parser."""
+    with path.open(encoding="utf-8-sig", errors="replace", newline="") as source:
+        text = source.read()
+    chars = ffscan.saved_section(text, "chars")
+    scopes, unknown = set(), set()
+    for owner, char in chars.items():
+        if not isinstance(owner, str) or not isinstance(char, dict):
+            continue
+        realm, _, name = owner.partition("-")
+        realm, name = realm.removesuffix(" (HC)"), name.casefold()
+        if not name or (names is not None and ("", name) not in names and (realm, name) not in names):
+            continue
+        used = _character_scopes(char, realm)
+        scopes.update(used)
+        if not used:
+            unknown.add(realm)
+    if unknown or not chars:
+        # Older versions recorded only market keys. Never extend a known character's
+        # selection with markets imported by a site pack or another player.
+        realms = {realm for realm, _ in names or ()}
+        for scope in _legacy_markets(path, text):
+            realm = _scope_realm(scope)
+            if realm and (realm in unknown or not chars and (names is None or "" in realms or realm in realms)):
+                scopes.add(scope)
+    return frozenset(scopes)
+
+
+def forever_scopes(game: pathlib.Path) -> set[str]:
+    """Discover the player's WoW Forever auction houses across accounts of this installation.
+
+    Only the addon's local saves are read. Account IDs, character names and the numeric
+    directory IDs never form part of the market keys returned to Sync.
+    """
+    game = pathlib.Path(game)
+    if game.name.startswith("_") and game.name.endswith("_") and game.name.lower() != "_forever_":
+        return set()
+    scopes = set()
+    for path in ffscan.saved_files(game):
+        try:
+            stamp = path.stat()
+            scopes.update(_account_scopes(path, (stamp.st_mtime_ns, stamp.st_size), _roster(path.parent.parent)))
+        except (OSError, ValueError, RecursionError, OverflowError):
+            continue  # WoW can be replacing one account's file. Keep the others independent.
+    return scopes

@@ -10,25 +10,25 @@ import zipfile
 from unittest.mock import patch
 
 import addon_update as au
-import auctioncodex_sync as helper
+import foreverflip_sync as helper
 
 
 def package(version, files=None, toc_version=None):
     files = files if files is not None else {'Core.lua': '-- core', 'UI.lua': '-- ui'}
     buffer = io.BytesIO()
     with zipfile.ZipFile(buffer, 'w') as zf:
-        zf.writestr('AuctionCodex/AuctionCodex.toc', f'## Title: AuctionCodex\n## Version: {toc_version or version}\n')
+        zf.writestr('ForeverFlip/ForeverFlip.toc', f'## Title: ForeverFlip\n## Version: {toc_version or version}\n')
         for name, text in files.items():
-            zf.writestr(name if '/' in name else f'AuctionCodex/{name}', text)
+            zf.writestr(name if '/' in name else f'ForeverFlip/{name}', text)
     return buffer.getvalue()
 
 
 def release(version, prerelease=None, draft=False, asset=True, data=None):
     data = data or package(version)
-    assets = [{'name': f'AuctionCodex-{version}.zip', 'size': len(data),
+    assets = [{'name': f'ForeverFlip-{version}.zip', 'size': len(data),
                'digest': 'sha256:' + hashlib.sha256(data).hexdigest(),
-               'browser_download_url': f'https://github.com/o/r/releases/download/v{version}/AuctionCodex-{version}.zip'},
-              {'name': 'AuctionCodexSync.exe', 'size': 1}] if asset else []
+               'browser_download_url': f'https://github.com/o/r/releases/download/v{version}/ForeverFlip-{version}.zip'},
+              {'name': 'ForeverFlipSync.exe', 'size': 1}] if asset else []
     return {'tag_name': f'v{version}', 'prerelease': '-' in version if prerelease is None else prerelease,
             'draft': draft, 'assets': assets, 'html_url': f'https://github.com/o/r/releases/tag/v{version}'}
 
@@ -73,7 +73,7 @@ class PackageTests(unittest.TestCase):
     def test_missing_toc_runtime_file_is_refused(self):
         buffer = io.BytesIO()
         with zipfile.ZipFile(buffer, 'w') as zf:
-            zf.writestr('AuctionCodex/AuctionCodex.toc', '## Version: 1.2.0\nCore.lua\n')
+            zf.writestr('ForeverFlip/ForeverFlip.toc', '## Version: 1.2.0\nCore.lua\n')
         with self.assertRaisesRegex(au.UpdateError, 'Core.lua'):
             au.check_package(buffer.getvalue(), '1.2.0')
 
@@ -84,7 +84,7 @@ class PackageTests(unittest.TestCase):
 
     def test_a_good_package_passes(self):
         archive = au.check_package(package('1.2.0'), '1.2.0')
-        self.assertIn('AuctionCodex/Core.lua', archive.namelist())
+        self.assertIn('ForeverFlip/Core.lua', archive.namelist())
 
     def test_bad_packages_are_refused(self):
         cases = {
@@ -128,9 +128,9 @@ class InstallTests(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         root = pathlib.Path(self.tmp.name)
         self.game, self.backups = root / '_forever_', root / 'backups'
-        self.addon = self.game / 'Interface' / 'AddOns' / 'AuctionCodex'
+        self.addon = self.game / 'Interface' / 'AddOns' / 'ForeverFlip'
         self.addon.mkdir(parents=True)
-        (self.addon / 'AuctionCodex.toc').write_text('## Version: 1.1.0\n', encoding='utf-8')
+        (self.addon / 'ForeverFlip.toc').write_text('## Version: 1.1.0\n', encoding='utf-8')
         (self.addon / 'Core.lua').write_text('-- old core', encoding='utf-8')
         (self.addon / 'UI.lua').write_text('-- old ui', encoding='utf-8')
 
@@ -144,11 +144,11 @@ class InstallTests(unittest.TestCase):
         self.assertEqual(result, {'version': '1.2.0', 'previous': '1.1.0', 'restart': False})
         self.assertEqual(au.installed_version(self.game), '1.2.0')
         self.assertEqual((self.addon / 'Core.lua').read_text(), '-- core')
-        backups = list(self.backups.glob('AuctionCodex-1.1.0-*.zip'))
+        backups = list(self.backups.glob('ForeverFlip-1.1.0-*.zip'))
         self.assertEqual(len(backups), 1)
         with zipfile.ZipFile(backups[0]) as zf:
-            self.assertEqual(zf.read('AuctionCodex/Core.lua').decode(), '-- old core')
-        self.assertEqual(sorted(p.name for p in self.addon.parent.iterdir()), ['AuctionCodex'], 'no leftovers')
+            self.assertEqual(zf.read('ForeverFlip/Core.lua').decode(), '-- old core')
+        self.assertEqual(sorted(p.name for p in self.addon.parent.iterdir()), ['ForeverFlip'], 'no leftovers')
 
     def test_added_or_removed_files_need_a_restart(self):
         self.assertTrue(self.install('1.2.0', {'Core.lua': 'x', 'UI.lua': 'y', 'New.lua': 'z'})['restart'])
@@ -157,7 +157,7 @@ class InstallTests(unittest.TestCase):
         real = pathlib.Path.rename
 
         def rename(path, target):
-            if path.name == 'AuctionCodex' and path.parent.name == '.AuctionCodex-update':
+            if path.name == 'ForeverFlip' and path.parent.name == '.ForeverFlip-update':
                 raise OSError('locked')
             return real(path, target)
 
@@ -185,9 +185,9 @@ class HelperPassTests(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.game = pathlib.Path(self.tmp.name) / '_forever_'
-        addon = self.game / 'Interface' / 'AddOns' / 'AuctionCodex'
+        addon = self.game / 'Interface' / 'AddOns' / 'ForeverFlip'
         addon.mkdir(parents=True)
-        (addon / 'AuctionCodex.toc').write_text('## Version: 1.1.0\n', encoding='utf-8')
+        (addon / 'ForeverFlip.toc').write_text('## Version: 1.1.0\n', encoding='utf-8')
 
     def run_pass(self, config, install=None):
         lines = []

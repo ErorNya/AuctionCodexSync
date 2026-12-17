@@ -1,17 +1,19 @@
-"""Formats shared by the Auction Codex Sync helper and the community data aggregator.
+"""Formats shared by the Forever Flip Sync helper and the community data aggregator.
 
 * SavedVariables: a reader for the Lua tables World of Warcraft writes (`lua_assignments`).
 * Raw scans (FFR1): a full scan as the addon read it, one line per auction, in scan order.
 * Summaries (FF1): per item the usual price, cheapest unit price and units listed, the same text the
-  addon uses for sharing in game (`AuctionCodex/Modules/Share.lua`).
+  addon uses for sharing in game (`ForeverFlip/Modules/Share.lua`).
 
 Only the Python standard library is used.
 """
 
 from __future__ import annotations
 
+import hashlib
 import math
 import operator
+import pathlib
 import re
 from dataclasses import dataclass, field
 
@@ -190,6 +192,35 @@ def lua_assignment(text: str, name: str):
     return None
 
 
+def saved_files(game: pathlib.Path) -> list[pathlib.Path]:
+    """One file per account."""
+    return [folder / "ForeverFlip.lua" for folder in sorted(pathlib.Path(game).glob("WTF/Account/*/SavedVariables"))
+            if (folder / "ForeverFlip.lua").is_file()]
+
+
+def saved_section(text: str, name: str) -> dict:
+    prefix = "ForeverFlip"
+    start = text.find(prefix + "Data")
+    if start < 0:
+        return {}
+    end = text.find("\n" + prefix + "Raw", start)
+    if end < 0:
+        end = len(text)
+    at = text.find(f'\n["{name}"] = {{', start, end)
+    if at >= 0:
+        reader = _Reader(text)
+        reader.i = text.index("{", at)
+        value = reader.value()
+    elif end - start <= 2_000_000:
+        data = lua_assignment(text, prefix + "Data")
+        value = data.get(name) if isinstance(data, dict) else None
+    else:
+        return {}
+    if isinstance(value, list):
+        return dict(enumerate(value, 1))
+    return value if isinstance(value, dict) else {}
+
+
 def lua_assignments(text: str) -> dict:
     """Global assignments of a SavedVariables file: {name: value}."""
     reader, out = _Reader(text), {}
@@ -271,10 +302,10 @@ def parse_rows(text: str) -> list:
 
 
 def scans_from_saved_variables(text: str, skip=None, parse: bool = True) -> list[RawScan]:
-    """Raw scans the addon kept in AuctionCodexRaw (newest first). Scans named in `skip`
+    """Raw scans the addon kept in ForeverFlipRaw (newest first). Scans named in `skip`
     ("scope@time", already shared) come without their rows parsed; with `parse` off none are, and
     the caller parses each (parse_rows of its text) when it gets to it."""
-    data = lua_assignment(text, "AuctionCodexRaw")
+    data = lua_assignment(text, "ForeverFlipRaw")
     if not isinstance(data, dict):
         return []
     scans = data.get("scans") or []
@@ -364,7 +395,7 @@ def check(scan: RawScan, now: float) -> str | None:
     if not MIN_ROWS <= len(scan.rows) <= MAX_ROWS:
         return "implausible number of auctions"
     if scan.seal is None:
-        return "the scan has no seal (it was made by an Auction Codex version before 1.1.0)"
+        return "the scan has no seal (it was made by a Forever Flip version before 1.1.0)"
     if compute_seal(scan) != scan.seal:
         return "the seal does not match: the scan was changed after the game read it"
     # Retail lists a commodity once per price with all its units (19000 herbs in one row);
@@ -393,7 +424,7 @@ def decode_raw(text: str) -> RawScan:
     header, _, body = text.partition("\n")
     parts = header.split("|")
     if len(parts) < 7 or parts[0] != RAW_FORMAT:
-        raise ValueError("not an Auction Codex raw scan")
+        raise ValueError("not a Forever Flip raw scan")
     scan = RawScan(scope=parts[1], at=int(parts[2]), realm=parts[3], faction=parts[4], addon=parts[5])
     scan.seal = int(parts[7]) if len(parts) > 7 and parts[7].isdigit() else None
     scan.rows = parse_rows(body) if int(parts[6]) > 0 else []
@@ -489,21 +520,191 @@ def encode_summary(scope: str, at: int, items: dict) -> str:
     return f"FF{SUMMARY_VERSION}|{_esc(scope)}|{enc36(at)}|" + ";".join(parts)
 
 
+def summary_time(line: str, scope: str) -> int | None:
+    """Read a nonempty FF1 summary for this exact house, including escaped realm names."""
+    prefix = f"FF{SUMMARY_VERSION}|{_esc(scope)}|"
+    if not line.startswith(prefix):
+        return None
+    end = line.find("|", len(prefix))
+    if end == -1 or end == len(line) - 1:
+        return None
+    stamp = line[len(prefix):end]
+    if not re.fullmatch(r"[0-9a-zA-Z]{1,8}", stamp):
+        return None
+    return int(stamp, 36) or None
+
+
 def lua_string(text: str) -> str:
     """A quoted Lua string."""
-    return '"' + text.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n") + '"'
+    return '"' + text.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n").replace("\r", "\\r").replace("\0", "\\000") + '"'
+
+
+PRICE_REPLACE = """local kept = {}
+for _, text in ipairs(type(shared.scans) == "table" and shared.scans or {}) do
+    local scope, at = text:match("^FF%d+|([^|]+)|(%w+)|")
+    if not (scope and covered[scope] and (tonumber(at, 36) or 0) <= covered[scope] + 3600) then
+        kept[#kept + 1] = text
+    end
+end"""
+
+
+PRICE_HEADER = """-- Written by the Forever Flip collector. Do not edit: it is replaced every hour.
+-- Auction data: Blizzard Entertainment.
+local shared = type(ForeverFlipShared) == "table" and ForeverFlipShared or {}
+ForeverFlipShared = shared
+"""
+def price_file(texts, covered, sales, revisions=True):
+    """`covered`: {scope: time of its official scan}; `sales`: {scope: text of encode_sales}."""
+    lines = [
+        PRICE_HEADER.rstrip(),
+        f"shared.generated = shared.generated or {max(covered.values())}",
+        "local covered = {",
+    ]
+    lines += [f"    [{lua_string(scope)}] = {at}," for scope, at in sorted(covered.items())]
+    lines += ["}", "shared.official = covered", "shared.sales = {"]
+    lines += [f"    [{lua_string(scope)}] = {lua_string(text)}," for scope, text in sorted(sales.items())]
+    if revisions:
+        lines += ["}", "shared.revisions = {"]
+        for scan in texts:
+            scope = scan.split("|", 2)[1]
+            revision = hashlib.sha256(scan.encode()).hexdigest()[:24]
+            if revisions != "scan" and scope in sales:
+                revision += "." + hashlib.sha256(sales[scope].encode()).hexdigest()[:24]
+            lines.append(f'    [{lua_string(scope)}] = "{revision}",')
+    lines += ["}", PRICE_REPLACE]
+    lines += [f"kept[#kept + 1] = {lua_string(text)}" for text in texts]
+    lines.append("shared.scans = kept")
+    return "\n".join(lines) + "\n"
+
+
+PRICE_SCOPE = re.compile(r"(US|EU|KR|TW) (PvP|Normal|Hardcore|Roleplay|Roleplay PvP)-(Alliance|Horde|Neutral)")
+PRICE_KEY = r"(?:[ci]:[1-9][0-9]{0,8}|g:[1-9][0-9]{0,8}:#[0-9]{1,9})"
+PRICE_ROW = re.compile(PRICE_KEY + r",[0-9a-z]{1,10},[0-9a-z]{1,10},[0-9a-z]{1,8}")
+HISTORY_DAYS = 30
+HISTORY_HOURS = 24
+PRICE_DAY = re.compile(r"[0-9a-z]{1,2}(?:\.[0-9a-z]{1,10}){4}")
+PRICE_HOUR = re.compile(r"[0-9a-z]{1,2}\.[0-9a-z]{1,10}")
+PRICE_SALES = re.compile(PRICE_KEY + r",[0-9a-z]{1,8},[0-9a-z]{1,4}")
+PRICE_LIMIT = 48 * 1024 * 1024
+
+
+def site_scope(scope: str) -> str | None:
+    """Map a supported Forever realm to its site house, including the addon's Hardcore suffix."""
+    if not isinstance(scope, str):
+        return None
+    realm, _, side = scope.rpartition("-")
+    base = realm.removesuffix(" (HC)")
+    if not PRICE_SCOPE.fullmatch(f"{base}-{side}"):
+        return None
+    return f"{base[:2]} Hardcore-{side}" if base != realm else scope
+
+
+def _price_values(data, history, version):
+    _, price, low, units = data.split(",")
+    if not (0 < int(low, 36) <= int(price, 36) <= 10**12 and 0 < int(units, 36) <= 10**9):
+        return False
+    if not history:
+        return True
+    # FF3 appends optional hourly prices after "//". A missing observation stays a gap.
+    # Bound the record before splitting it, even for an untrusted cached download.
+    if len(history) > HISTORY_DAYS * 47 + 2 + HISTORY_HOURS * 14:
+        return False
+    days, sep, hours = history.partition("//")
+    if sep and (version != "FF3" or not hours):
+        return False
+    last = -1
+    day_limit = HISTORY_DAYS if version == "FF3" else 7
+    for day in days.split("/") if days else ():
+        if not PRICE_DAY.fullmatch(day):
+            return False
+        offset, low, price, count, sold = (int(field, 36) for field in day.split("."))
+        if not (last < offset < day_limit and 0 < low <= 10**12 and 0 < price <= 10**12 and count <= 10**9 and sold <= 10**9):
+            return False
+        last = offset
+    last = -1
+    for hour in hours.split("/") if hours else ():
+        if not PRICE_HOUR.fullmatch(hour):
+            return False
+        age, value = hour.split(".")
+        offset = int(age, 36)
+        if not (last < offset < HISTORY_HOURS and 0 < int(value, 36) <= 10**12):
+            return False
+        last = offset
+    return True
+
+
+def _price_sales(data):
+    seen = set()
+    for row in data.split(";") if data else ():
+        if not PRICE_SALES.fullmatch(row):
+            return False
+        key, sold, hours = row.split(",")
+        if key in seen or not (0 < int(sold, 36) <= 10**9 and 0 < int(hours, 36) <= 260):
+            return False
+        seen.add(key)
+    return True
+
+
+def read_price_pack(text, allowed=None, *, installed=False):
+    # Only the local Data.lua can combine multiple independently validated downloads.
+    limit = PRICE_LIMIT * (3 if installed else 1)
+    if not isinstance(text, str) or not text or len(text) > limit or not text.isascii():
+        raise ValueError("Invalid site price pack size or encoding")
+    scans, covered, sales = {}, {}, {}
+    section = None
+    for line in text.splitlines():
+        if line in ("local covered = {", "shared.sales = {"):
+            section = covered if line.startswith("local") else sales
+        elif line == "}":
+            section = None
+        elif section is not None:
+            scope, sep, value = line.removeprefix('    ["').partition('"] = ')
+            if not sep or scope in section or not PRICE_SCOPE.fullmatch(scope) or allowed is not None and scope not in allowed:
+                raise ValueError("Unexpected site auction house")
+            if section is covered:
+                if not re.fullmatch(r"[1-9][0-9]{0,9},", value):
+                    raise ValueError("Invalid site price time")
+                covered[scope] = int(value[:-1])
+            else:
+                data = value[1:-2]
+                if scope not in covered or not _price_sales(data):
+                    raise ValueError("Invalid site sales")
+                sales[scope] = data
+        elif line.startswith('kept[#kept + 1] = "'):
+            scan = line[len('kept[#kept + 1] = "'):-1]
+            version, scope, stamp, body = scan.split("|", 3)
+            if (version not in {"FF1", "FF2", "FF3"} or scope not in covered or scope in scans
+                    or not re.fullmatch(r"[a-z0-9]{1,8}", stamp) or int(stamp, 36) != covered[scope]):
+                raise ValueError("Mismatched site price snapshot")
+            seen = set()
+            for record in body.split(";"):
+                base, comma, days = record.rpartition(",") if version != "FF1" else (record, None, None)
+                key = base.partition(",")[0]
+                if (key in seen or not PRICE_ROW.fullmatch(base)
+                        or version != "FF1" and not comma
+                        or not _price_values(base, days, version)):
+                    raise ValueError("Invalid site price row")
+                seen.add(key)
+            scans[scope] = scan
+    revisions = "\nshared.revisions = {\n" in text
+    if revisions and sales and "." not in text.split("\nshared.revisions = {\n", 1)[1].split("\n}", 1)[0]:
+        revisions = "scan"
+    if not covered or covered.keys() != scans.keys() or text != price_file(
+            list(scans.values()), covered, sales, revisions=revisions):
+        raise ValueError("Incomplete or unrecognized site price pack")
+    return {scope: (at, scans[scope], sales.get(scope)) for scope, at in covered.items()}
 
 
 def lua_data_file(summaries: list[str], generated: int, uploaded: list[str] | None = None,
                   status: dict | None = None, latest: dict | None = None) -> str:
-    """Data.lua of the AuctionCodex_Shared addon. `uploaded`: the scans ("scope@time") this helper
+    """Data.lua of the ForeverFlip_Shared addon. `uploaded`: the scans ("scope@time") this helper
     uploaded, so the addon stops keeping them (Raw.lua). `status`: {scope: {checked_at, published_at,
     uploaders, reason}} from the data repository's status.json, so the addon can say when the community
     data was published, how many players' scans it rests on and why there is no community price. `latest`: {version, beta, page}, the newest
-    Auction Codex release of the player's channel, so the addon can say an update is out (it has no
+    Forever Flip release of the player's channel, so the addon can say an update is out (it has no
     internet of its own)."""
-    lines = ["-- Written by the Auction Codex Sync helper. Do not edit: it is replaced on every update.",
-             "AuctionCodexShared = {", f"    generated = {int(generated)},", "    uploaded = {"]
+    lines = ["-- Written by the Forever Flip Sync helper. Do not edit: it is replaced on every update.",
+             "ForeverFlipShared = {", f"    generated = {int(generated)},", "    uploaded = {"]
     for ident in uploaded or []:
         lines.append(f"        [{lua_string(ident)}] = true,")
     if status:
@@ -533,10 +734,10 @@ def lua_data_file(summaries: list[str], generated: int, uploaded: list[str] | No
 
 
 SHARED_TOC = """## Interface: 16001, 120105
-## Title: Auction Codex Shared Data
-## Notes: Auction prices shared by the Auction Codex community. Written by the Auction Codex Sync helper.
-## Author: Auction Codex contributors
-## Group: AuctionCodex
+## Title: Forever Flip Shared Data
+## Notes: Auction prices shared by the Forever Flip community. Written by the Forever Flip Sync helper.
+## Author: Forever Flip contributors
+## Group: ForeverFlip
 ## Category-enUS: Auctions
 ## Category-deDE: Auktionen
 ## Category-esES: Subastas
@@ -548,7 +749,7 @@ SHARED_TOC = """## Interface: 16001, 120105
 ## Category-ruRU: Лоты
 ## Category-zhCN: 拍卖
 ## Category-zhTW: 拍賣
-## IconTexture: Interface\\AddOns\\AuctionCodex\\Media\\Logo
+## IconTexture: Interface\\AddOns\\ForeverFlip\\Media\\Logo
 
 Data.lua
 Plans.lua

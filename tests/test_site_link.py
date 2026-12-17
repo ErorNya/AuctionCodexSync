@@ -1,31 +1,26 @@
-"""The link to the Auction Codex site: signing in by code, prices and plans into the game, the journal back."""
+"""The link to the Forever Flip site: signing in by code, prices and plans into the game, the journal back."""
 
 __import__('_setup')  # this repository and the addon's test helpers on the path
+import gzip
+import io
 import pathlib
 import tempfile
 import time
 import unittest
 from unittest.mock import patch
+from urllib.parse import parse_qs, urlsplit
 
-import auctioncodex_sync as helper
-import acxscan
+import foreverflip_sync as helper
+import ffscan
 import site_link
 
 
 def pack(scopes, scans):
-    """A pack as the site's export.data_file writes it."""
-    lines = ["-- Written by the Auction Codex collector.", "local shared = {}", "AuctionCodexShared = shared",
-             "local covered = {"]
-    lines += [f"    [{acxscan.lua_string(s)}] = {at}," for s, at in scopes]
-    lines += ["}", "shared.official = covered", "shared.sales = {", "}", "local kept = {}", "for _ in pairs({}) do",
-              "end"]
-    lines += [f"kept[#kept + 1] = {acxscan.lua_string(t)}" for t in scans]
-    lines.append("shared.scans = kept")
-    return "\n".join(lines) + "\n"
+    return ffscan.price_file(scans, dict(scopes), {})
 
 
 SAVED = '''
-AuctionCodexData = {
+ForeverFlipData = {
 ["markets"] = {
 ["EU Normal-Alliance"] = {
 },
@@ -71,7 +66,7 @@ AuctionCodexData = {
 },
 },
 }
-AuctionCodexRaw = {
+ForeverFlipRaw = {
 }
 '''
 
@@ -94,9 +89,44 @@ class Houses(unittest.TestCase):
         self.assertEqual(site_link.site_scope("EU Normal (HC)-Horde"), "EU Hardcore-Horde")
         self.assertIsNone(site_link.house_of("CAMWOW EU4 Realm 3 PvE-Alliance"))
         self.assertIsNone(site_link.house_of("EU Unknown-Alliance"))
+        self.assertIsNone(site_link.house_of("EU Unknown (HC)-Alliance"))
+
+    def test_compressed_download_checks_the_expanded_size_and_integrity(self):
+        def fetch(raw):
+            response = io.BytesIO(raw)
+            response.headers = {"Content-Encoding": "gzip"}
+            with patch.object(site_link.urllib.request, "urlopen", return_value=response) as opened:
+                data = site_link._call("https://s", "/api/sync/feed?house=111")
+                self.assertEqual(opened.call_args.args[0].get_header("Accept-encoding"), "gzip")
+                return data
+        blob = gzip.compress(b'{"at": 120}')
+        self.assertEqual(fetch(blob), {"at": 120})
+        with self.assertRaisesRegex(site_link.LinkError, "corrupt"):
+            fetch(blob[:-3])
+        with patch.object(ffscan, "PRICE_LIMIT", 4), self.assertRaisesRegex(site_link.LinkError, "limit"):
+            fetch(gzip.compress(b" " * (2 * 1024 * 1024 + 8)))
 
 
 class SignIn(unittest.TestCase):
+    def test_only_a_valid_user_code_can_be_shown_on_the_configured_site(self):
+        reply = {"device_code": "private", "user_code": "BCDF-GHJK", "verification_uri": "https://other.invalid"}
+        with patch.object(site_link, "_call", return_value=reply):
+            device = site_link.start("https://s")
+        self.assertEqual(device["verification_uri"], "https://s/#/link")
+        self.assertEqual(device["user_code"], "BCDF-GHJK")
+        for invalid in (None, "", 42, "ABCDEFGH", "BCDF-GHJK\n", "BCDF-GHJK extra"):
+            with self.subTest(invalid=invalid), patch.object(site_link, "_call", return_value=dict(reply, user_code=invalid)):
+                with self.assertRaisesRegex(site_link.LinkError, "sign-in code"):
+                    site_link.start("https://s")
+
+    def test_expiry_during_the_poll_interval_does_not_send_another_request(self):
+        clock = Clock()
+        with patch.object(site_link, "_call") as call, self.assertRaisesRegex(site_link.LinkError, "expired"):
+            site_link.wait_for_token("https://s", {"device_code": "d", "expires_in": 1},
+                                     sleep=clock.sleep, clock=clock)
+        call.assert_not_called()
+        self.assertEqual(clock(), 1)
+
     def test_waits_for_the_code_then_takes_the_token(self):
         replies = [{"error": "authorization_pending"}, {"access_token": "t1"}]
         calls, clock = [], Clock()
@@ -110,6 +140,19 @@ class SignIn(unittest.TestCase):
         self.assertEqual(token, "t1")
         self.assertEqual(calls, [("/api/sync/token", {"device_code": "d"})] * 2)
 
+    def test_cancelling_while_the_site_is_replying_does_not_finish_sign_in(self):
+        cancelled = False
+
+        def reply(*args, **kwargs):
+            nonlocal cancelled
+            cancelled = True
+            return {"access_token": "temporary-token"}
+
+        with patch.object(site_link, "_call", reply):
+            with self.assertRaisesRegex(site_link.LinkError, "cancelled"):
+                site_link.wait_for_token("https://s", {"device_code": "d", "interval": 1},
+                                         cancelled=lambda: cancelled, sleep=lambda _: None)
+
     def test_an_expired_code_ends_the_wait(self):
         with patch.object(site_link, "_call", lambda *a, **k: {"error": "expired_token"}):
             with self.assertRaises(site_link.LinkError):
@@ -119,11 +162,11 @@ class SignIn(unittest.TestCase):
 
 class Files(unittest.TestCase):
     def test_packs_of_two_houses_share_their_neutral_house_once(self):
-        a = pack([("EU Normal-Alliance", 10), ("EU Normal-Neutral", 11)], ["FF1|EU Normal-Alliance|a|x", "FF1|N|b|y"])
-        h = pack([("EU Normal-Horde", 12), ("EU Normal-Neutral", 11)], ["FF1|EU Normal-Horde|c|z", "FF1|N|b|y"])
+        a = pack([("EU Normal-Alliance", 10), ("EU Normal-Neutral", 11)], ["FF1|EU Normal-Alliance|a|c:1,a,9,1", "FF1|EU Normal-Neutral|b|i:3,2,2,1"])
+        h = pack([("EU Normal-Horde", 12), ("EU Normal-Neutral", 11)], ["FF1|EU Normal-Horde|c|c:2,b,7,1", "FF1|EU Normal-Neutral|b|i:3,2,2,1"])
         merged = site_link.merge_packs([a, h])
-        self.assertEqual(merged.count('"EU Normal-Neutral"'), 1)
-        self.assertEqual(merged.count('FF1|N|b|y'), 1)
+        self.assertEqual(merged.split("shared.official")[0].count('"EU Normal-Neutral"'), 1)
+        self.assertEqual(merged.count('FF1|EU Normal-Neutral|b|i:3,2,2,1'), 1)
         self.assertIn('"EU Normal-Horde"', merged)
         self.assertTrue(merged.index("shared.official") > merged.index('"EU Normal-Horde"'))
         self.assertTrue(merged.rstrip().endswith("shared.scans = kept"))
@@ -134,7 +177,7 @@ class Files(unittest.TestCase):
         alliance, horde, neutral = "EU Normal-Alliance", "EU Normal-Horde", "EU Normal-Neutral"
 
         def dated(side, stamp, item, include=True):
-            codes = [f"FF3|{scope}|{acxscan.enc36(stamp)}|{item}" for scope in (side, neutral)]
+            codes = [f"FF3|{scope}|{ffscan.enc36(stamp)}|{item},2,1,1," for scope in (side, neutral)]
             text = pack([(side, stamp), (neutral, stamp)], codes)
             if include:
                 body = f'    ["{side}"] = "{item},3,a",\n    ["{neutral}"] = "{item},4,k",'
@@ -146,21 +189,21 @@ class Files(unittest.TestCase):
         for order in ([a, h], [h, a]):
             lua = lua51.LuaRuntime()
             lua.execute(site_link.merge_packs(order))
-            shared = lua.globals().AuctionCodexShared
+            shared = lua.globals().ForeverFlipShared
             self.assertEqual(dict(shared.official.items()), {alliance: 10, horde: 12, neutral: 12})
             self.assertEqual(dict(shared.sales.items()),
                              {alliance: "c:1,3,a", horde: "c:2,3,a", neutral: "c:2,4,k"})
             self.assertCountEqual(list(shared.scans.values()),
-                                  [f"FF3|{alliance}|a|c:1", f"FF3|{neutral}|c|c:2", f"FF3|{horde}|c|c:2"])
+                                  [f"FF3|{alliance}|a|c:1,2,1,1,", f"FF3|{neutral}|c|c:2,2,1,1,", f"FF3|{horde}|c|c:2,2,1,1,"])
         # Never attach the older source's sales to a newer legacy pack without them.
         lua.execute(site_link.merge_packs([a, dated(horde, 12, "c:2", include=False)]))
-        self.assertEqual(dict(lua.globals().AuctionCodexShared.sales.items()), {alliance: "c:1,3,a"})
+        self.assertEqual(dict(lua.globals().ForeverFlipShared.sales.items()), {alliance: "c:1,3,a"})
 
     def test_plans_file_reads_back_as_lua(self):
         text = site_link.plans_file([{"id": 7, "title": 'Cloth "run"', "state": "active", "scope": "EU Normal-Alliance",
                                       "items": [{"item": 2589, "action": "buy_and_sell", "quantity": 40,
                                                  "max_price": 900, "target": 1500}]}], 1000)
-        plans = acxscan.lua_assignment(text, "AuctionCodexPlans")
+        plans = ffscan.lua_assignment(text, "ForeverFlipPlans")
         self.assertEqual(plans["generated"], 1000)
         first = plans["plans"][0]
         self.assertEqual((first["id"], first["title"], first["scope"]), (7, 'Cloth "run"', "EU Normal-Alliance"))
@@ -213,12 +256,103 @@ class Exchange(unittest.TestCase):
         self.folder.mkdir()
         saved = self.game / "WTF" / "Account" / "A" / "SavedVariables"
         saved.mkdir(parents=True)
-        self.saved = saved / "AuctionCodex.lua"
+        self.saved = saved / "ForeverFlip.lua"
         self.saved.write_text(SAVED, encoding="utf-8")
         self.calls = []
 
     def tearDown(self):
         self.tmp.cleanup()
+
+    def test_automatic_and_manual_downloads_follow_only_this_installs_characters(self):
+        game = self.game / "_forever_"
+        state = {}
+        def account(account_id, name, realm, home):
+            path = game / "WTF/Account" / account_id
+            (path / "93" / (name + "-Surname")).mkdir(parents=True)
+            (path / "SavedVariables").mkdir()
+            (path / "SavedVariables/ForeverFlip.lua").write_text(
+                'ForeverFlipData={["markets"]={["KR Normal-Alliance"]={}},["chars"]={'
+                f'["{realm}-{name}"]={{["homeScope"]="{home}"}}' + '}}')
+        account("private1", "First", "EU Normal", "EU Normal-Alliance")
+        account("private2", "Second", "US Normal", "US Normal (HC)-Horde")
+        account("private3", "Third", "EU Normal", "EU Normal-Alliance")
+        expected = {("eu", "111"): "EU Normal-Alliance", ("us", "115"): "US Hardcore-Horde",
+                    ("eu", "117"): "EU Normal-Neutral", ("us", "118"): "US Hardcore-Neutral"}
+        session = helper.SyncSession(game, "o/r", state, self.folder / "state.json", None, False, download_only=True)
+        def feed(_site, path, **_):
+            query = parse_qs(urlsplit(path).query)
+            self.assertEqual(query["history_days"], ["30"])
+            self.assertFalse(query.keys() - {"since", "digest", "region", "house", "history_days", "prices_only"})
+            key = query["region"][0], query["house"][0]
+            self.calls.append(key)
+            scope = expected[key]
+            text = pack({scope: 120}, [f"FF3|{scope}|3c|c:1,a,9,1,t.8.9.1.0//0.a/n.b"])
+            return {"scope": scope, "at": 120, "official": None if "digest" in query else text}
+        with patch.object(helper, "config_dir", return_value=self.folder), \
+                patch.object(site_link, "load_token", return_value="token"), \
+                patch.object(site_link, "_call", side_effect=feed), patch.object(site_link, "time") as clock:
+            clock.time.return_value = 120
+            self.assertEqual(session.site_pass()["houses"], 4)
+            self.assertCountEqual(self.calls, expected)
+            self.assertEqual(set(state["site"]["price_times"]), set(expected.values()))
+            self.calls.clear()
+            (game / "WTF/Account/private2/93/Second-Surname").rmdir()
+            session.download_site_prices()
+        self.assertEqual(self.calls, [("eu", "111"), ("eu", "117")])
+        installed = (game / "Interface/AddOns/ForeverFlip_Official/Data.lua").read_text()
+        self.assertEqual(set(ffscan.read_price_pack(installed)), {"EU Normal-Alliance", "EU Normal-Neutral"})
+        self.assertIn("t.8.9.1.0//0.a/n.b", installed)
+
+    def test_bundled_neutral_prices_are_not_downloaded_again_for_plans(self):
+        home, neutral = "EU Normal-Alliance", "EU Normal-Neutral"
+        state = {}
+        text = pack({home: 120, neutral: 115}, [f"FF3|{s}|{ffscan.enc36(t)}|c:1,a,9,1,"
+                                               for s, t in [(home, 120), (neutral, 115)]])
+        def feed(_site, path, **_):
+            query = parse_qs(urlsplit(path).query)
+            self.calls.append(query["house"][0])
+            if query["house"] == ["111"]:
+                return {"scope": home, "at": 120, "official": None if "digest" in query else text}
+            self.assertEqual(query["house"], ["117"])
+            self.assertEqual(query["since"], ["115"])
+            return {"scope": neutral, "at": 115, "official": None,
+                    "plans": [{"id": 8, "title": "Gadgetzan", "state": "active", "items": []}]}
+        args = (self.game, self.folder, "https://s", "tok", state, {neutral, home}, [])
+        with patch.object(site_link, "_call", side_effect=feed), patch.object(site_link.time, "time", return_value=125):
+            done = site_link.exchange(*args)
+            self.assertEqual((done["houses"], done["plans"]), (2, 1))
+            self.assertEqual(self.calls, ["111", "117"])
+            self.calls.clear()
+            self.assertFalse(site_link.exchange(*args, prices_only=True)["installed"])
+            self.assertEqual(self.calls, ["111"])
+        self.assertEqual(state["site"]["price_times"], {home: 120, neutral: 115})
+
+    def test_unpublished_companion_does_not_prevent_a_faction_price_update(self):
+        home, neutral = "EU Normal-Alliance", "EU Normal-Neutral"
+        state = {}
+        replies = [{"scope": home, "at": 120, "official": pack({home: 120}, [f"FF3|{home}|3c|c:1,a,9,1,"])},
+                   {"scope": neutral, "at": None, "official": None}]
+        with patch.object(site_link, "_call", side_effect=replies), patch.object(site_link.time, "time", return_value=125):
+            result = site_link.exchange(self.game, self.folder, "https://s", "tok", state,
+                                        {home, neutral}, [], prices_only=True)
+        self.assertTrue(result["installed"])
+        self.assertEqual(state["site"]["price_times"], {home: 120})
+
+    def test_expired_neutral_cache_cannot_block_a_new_faction_snapshot(self):
+        home, neutral = "EU Normal-Alliance", "EU Normal-Neutral"
+        state = {}
+        def feed(scope, stamp):
+            return {"scope": scope, "at": stamp, "official": pack({scope: stamp},
+                    [f"FF3|{scope}|{ffscan.enc36(stamp)}|c:1,a,9,1,"])}
+        later = ffscan.MAX_AGE + 125
+        args = (self.game, self.folder, "https://s", "tok", state, {home, neutral}, [])
+        replies = [feed(home, 120), feed(neutral, 110), feed(home, later), {"scope": neutral, "at": None}]
+        with patch.object(site_link, "_call", side_effect=replies), patch.object(site_link.time, "time") as clock:
+            clock.return_value = 125
+            self.assertEqual(site_link.exchange(*args, prices_only=True)["houses"], 2)
+            clock.return_value = later
+            self.assertEqual(site_link.exchange(*args, prices_only=True)["houses"], 1)
+        self.assertEqual(state["site"]["price_times"], {home: later})
 
     def site(self, _site, path, body=None, token=None, **_):
         self.calls.append((path, body, token))
@@ -226,7 +360,7 @@ class Exchange(unittest.TestCase):
             since = int(path.rsplit("since=", 1)[1].split("&")[0])
             return {"user": getattr(self, "user", "Alice"), "account": getattr(self, "account", "1:123"),
                     "scope": "EU Normal-Alliance", "at": 50, "track_listings": getattr(self, "track", False),
-                    "official": None if since >= 50 else pack([("EU Normal-Alliance", 50)], ["FF1|x|1|a"]),
+                    "official": None if since >= 50 else pack([("EU Normal-Alliance", 50)], ["FF1|EU Normal-Alliance|1e|c:1,a,9,1"]),
                     "plans": [{"id": 7, "title": "Cloth", "state": "active",
                                "items": [{"item": 2589, "action": "buy_and_sell", "quantity": 40, "max_price": 900,
                                           "target": 1500}]}]}
@@ -246,10 +380,10 @@ class Exchange(unittest.TestCase):
         done = self.run_pass(state)
         self.assertEqual(done, {"houses": 1, "official": True, "plans": 1, "sent": 2})
         addons = self.game / "Interface" / "AddOns"
-        self.assertIn("FF1|x|1|a", (addons / "AuctionCodex_Official" / "Data.lua").read_text(encoding="utf-8"))
-        self.assertIn("Data.lua", (addons / "AuctionCodex_Official" / "AuctionCodex_Official.toc").read_text())
-        plans = acxscan.lua_assignment((addons / "AuctionCodex_Shared" / "Plans.lua").read_text(encoding="utf-8"),
-                                      "AuctionCodexPlans")
+        self.assertIn("FF1|EU Normal-Alliance|1e|c:1,a,9,1", (addons / "ForeverFlip_Official" / "Data.lua").read_text(encoding="utf-8"))
+        self.assertIn("Data.lua", (addons / "ForeverFlip_Official" / "ForeverFlip_Official.toc").read_text())
+        plans = ffscan.lua_assignment((addons / "ForeverFlip_Shared" / "Plans.lua").read_text(encoding="utf-8"),
+                                      "ForeverFlipPlans")
         self.assertEqual(plans["plans"][0]["scope"], "EU Normal-Alliance")
         self.assertTrue(all(token == "tok" for _, _, token in self.calls))
         self.assertTrue(any("region=eu&house=111&since=0" in path for path, _, _ in self.calls))
@@ -260,6 +394,242 @@ class Exchange(unittest.TestCase):
         self.assertTrue(any("since=50&digest=" in path for path, _, _ in self.calls))
         self.assertFalse(any(path == "/api/sync/journal" for path, _, _ in self.calls))
         self.assertIn("Site: prices, plans and journal exchanged", "\n".join(helper.community_status(state)))
+
+    def test_price_build_polls_the_same_house_before_installing_or_uploading(self):
+        state = {}
+        pending = {"pending": True, "region": "eu", "house": 111}
+        ready = self.site("https://s", "/api/sync/feed?since=0")
+        args = (self.game, self.folder, "https://s", "tok", state, {"EU Normal-Alliance"}, [self.saved])
+        with patch.object(site_link, "_call", side_effect=[pending, ready, {}]) as call, \
+                patch.object(site_link.time, "sleep") as pause:
+            self.assertEqual(site_link.exchange(*args)["sent"], 2)
+            pause.assert_called_once_with(5)
+            self.assertEqual(call.call_args_list[0], call.call_args_list[1])
+            self.assertEqual(call.call_args_list[2].args[1], "/api/sync/journal")
+        before = repr(state)
+        with patch.object(site_link, "_call", return_value=pending), \
+                patch.object(site_link.time, "monotonic", side_effect=[0, 605]):
+            with self.assertRaisesRegex(site_link.LinkError, "still preparing"):
+                site_link.exchange(*args)
+        self.assertEqual(repr(state), before)
+
+    def test_missing_roster_leaves_prices_plans_and_private_state_intact(self):
+        state = {"site": {"read": {"saved": [10, 20]}, "destination": "old"}}
+        before = repr(state)
+        with patch.object(site_link, "_call", side_effect=AssertionError), \
+                patch.object(site_link, "write_plans", side_effect=AssertionError):
+            args = (self.game, self.folder, "https://s", "token", state, set(), [self.saved])
+            self.assertEqual(site_link.exchange(*args)["houses"], 0)
+            with self.assertRaisesRegex(site_link.LinkError, "/reload"):
+                site_link.exchange(*args, prices_only=True)
+        self.assertEqual(repr(state), before)
+
+    def test_read_only_site_pass_keeps_private_upload_checkpoints(self):
+        state = {"site": {"read": {"saved": [10, 20]}, "destination": "old"}}
+        with patch.object(site_link, "_call", self.site):
+            done = site_link.exchange(self.game, self.folder, "https://s", "token", state, {"EU Normal-Alliance"}, [])
+        self.assertEqual(done, {"houses": 1, "official": True, "plans": 1, "sent": 0})
+        self.assertEqual(state["site"]["read"], {"saved": [10, 20]})
+        self.assertEqual(state["site"]["destination"], "old")
+        self.assertFalse((self.folder / site_link.SECRET_FILE).exists())
+        self.assertNotIn("journal exchanged", "\n".join(helper.community_status(state)))
+
+    def test_revoked_token_empties_site_plans_on_each_game_and_keeps_market_prices(self):
+        other, missing = self.folder / "other", self.folder / "missing"
+        config = {"installs": [{"game": str(game)} for game in (self.game, other, missing)]}
+        for game in (self.game, other):
+            site_link.write_plans(game, [{"title": "Private plans"}], 123)
+            (game / "Interface/AddOns/ForeverFlip_Shared/Data.lua").write_text("-- prices")
+        session = helper.SyncSession(self.game, "o/r", {}, self.folder / "state.json", None, False, config)
+        with patch.object(helper, "config_dir", return_value=self.folder), \
+                patch.object(site_link, "load_token", return_value="token"), \
+                patch.object(site_link, "exchange", side_effect=site_link.SignedOut("expired")), \
+                patch.object(site_link.github_login, "forget") as forget:
+            session.site_pass()
+            forget.assert_called_once_with(self.folder, site_link.TOKEN_FILE)
+        for game in (self.game, other):
+            shared = game / "Interface/AddOns/ForeverFlip_Shared"
+            self.assertNotIn("Private plans", (shared / "Plans.lua").read_text())
+            self.assertEqual((shared / "Data.lua").read_text(), "-- prices")
+        self.assertFalse(missing.exists())
+
+    def test_manual_price_check_respects_a_revoked_device(self):
+        session = helper.SyncSession(self.game, "o/r", {}, self.folder / "state.json", None, False, {})
+        with patch.object(helper, "config_dir", return_value=self.folder), \
+                patch.object(site_link, "load_token", return_value="token"), \
+                patch.object(site_link, "exchange", side_effect=site_link.SignedOut("expired")), \
+                patch.object(site_link, "forget_site") as forget:
+            with self.assertRaisesRegex(site_link.LinkError, "expired"):
+                session.download_site_prices()
+        forget.assert_called_once_with(self.folder, self.game, {})
+        self.assertIn("expired", session.state["site"]["error"])
+
+    def test_official_pack_survives_restart_and_a_missing_file_is_restored_from_cache(self):
+        state = {}
+        self.run_pass(state)
+        helper.save_json(self.folder / 'state.json', state)
+        state = helper.load_json(self.folder / 'state.json', {})
+        with patch.object(site_link, 'write_official', wraps=site_link.write_official) as write:
+            self.run_pass(state)
+            write.assert_not_called()
+            data = self.game / 'Interface/AddOns/ForeverFlip_Official/Data.lua'
+            original = data.read_bytes()
+            data.unlink()
+            self.run_pass(state)
+            self.assertEqual(data.read_bytes(), original)
+            write.assert_called_once()
+
+    def test_cache_repair_with_the_same_time_is_retried_after_a_failed_install(self):
+        state = {}
+        self.run_pass(state)
+        data = self.game / "Interface/AddOns/ForeverFlip_Official/Data.lua"
+        revised = pack([("EU Normal-Alliance", 50)], ["FF1|EU Normal-Alliance|1e|c:1,b,8,2"])
+        with patch.object(site_link, "_call", return_value={"official": revised, "at": 50, "account": "1:123"}), \
+                patch.object(site_link, "write_official", side_effect=OSError("busy")), self.assertRaises(OSError):
+            site_link.exchange(self.game, self.folder, "https://s", "tok", state, {"EU Normal-Alliance"}, [])
+        self.assertNotIn("c:1,b,8,2", data.read_text())
+        self.run_pass(state)
+        self.assertIn("c:1,b,8,2", data.read_text())
+
+    def test_site_prices_only_keeps_plans_and_private_state_intact(self):
+        state = {"site": {"read": {"existing": 1}}}
+        with patch.object(site_link, "_call", self.site), patch.object(site_link, "time") as clock:
+            clock.time.return_value = 120
+            out = site_link.exchange(self.game, self.folder, "https://s", "token", state, {"EU Normal-Alliance"},
+                                     [self.saved], prices_only=True)
+        self.assertEqual(out, {"houses": 1, "at": 50, "official": True, "installed": True})
+        self.assertEqual(state["site"]["price_counts"], {"EU Normal-Alliance": 1})
+        self.assertIn(" · 1 price", "\n".join(helper.community_status(state)))
+        self.assertEqual(len(self.calls), 1)
+        self.assertIn("prices_only=1", self.calls[0][0])
+        self.assertFalse((self.game / "Interface/AddOns/ForeverFlip_Shared").exists())
+        self.assertEqual(state["site"]["read"], {"existing": 1})
+        self.assertNotIn("journal", state["site"])
+
+    def test_price_cache_preserves_each_house_and_skips_identical_input(self):
+        home, neutral = "EU Normal-Alliance", "EU Normal-Neutral"
+        state = {}
+        data = self.game / "Interface/AddOns/ForeverFlip_Official/Data.lua"
+        def prices(**houses):
+            stamps = {f"EU Normal-{name}": t for name, t in houses.items()}
+            text = pack(stamps, [f"FF1|{s}|{ffscan.enc36(t)}|c:1,a,9,1" for s, t in stamps.items()])
+            return {"at": max(stamps.values()), "official": text}
+        def fetch(feed, current=200):
+            with patch.object(site_link, "_call", return_value=feed), patch.object(site_link, "time") as clock:
+                clock.time.return_value = current
+                return site_link.exchange(self.game, self.folder, "https://s", "tok", state, {home}, [], prices_only=True)
+        first = prices(Alliance=120, Neutral=125)
+        self.assertTrue(fetch(first)["installed"])
+        before = data.read_bytes()
+        for reply in [prices(Neutral=130), prices(Alliance=119, Neutral=135), prices(Alliance=140, Neutral=124),
+                      {"at": None}, {"pack_access": False}, {"at": 150, "official": None}]:
+            with self.subTest(reply=reply.get("at")), self.assertRaises(site_link.LinkError):
+                fetch(reply)
+            self.assertEqual(data.read_bytes(), before)
+        with self.assertRaisesRegex(site_link.LinkError, "seven days"):
+            fetch(prices(Alliance=140), 141 + ffscan.MAX_AGE)
+        self.assertEqual(data.read_bytes(), before)
+        self.assertTrue(fetch(prices(Alliance=140))["installed"])
+        self.assertEqual(state["site"]["price_times"], {home: 140, neutral: 125})
+        self.assertEqual(state["site"]["price_counts"], {home: 1, neutral: 1})
+        self.assertEqual(set(ffscan.read_price_pack(data.read_text())), {home, neutral})
+        with patch.object(ffscan, "read_price_pack", side_effect=AssertionError("identical pack parsed twice")):
+            self.assertFalse(fetch({"at": 140, "official": None})["installed"])
+        state.clear()
+        (self.folder / site_link.PACKS / "eu-111.lua").unlink()
+        fetch(prices(Alliance=110, Neutral=130))
+        self.assertEqual(state["site"]["price_times"], {home: 140, neutral: 130})
+
+    def test_local_multi_market_file_can_exceed_one_download_limit(self):
+        names = ["EU Normal-Alliance", "US Hardcore-Horde"]
+        rows = [f"FF1|{s}|3c|c:1,a,9,1" for s in names]
+        data = pack(dict.fromkeys(names, 120), rows)
+        path = self.folder / "Data.lua"
+        site_link._write(path, data)
+        with patch.object(ffscan, "PRICE_LIMIT", len(data) - 1):
+            with self.assertRaises(ValueError):
+                ffscan.read_price_pack(data)
+            with self.assertRaises(ValueError):
+                site_link._price_cache(path, set(names))
+            self.assertEqual(set(site_link._installed_prices(path)), set(names))
+
+    def test_cache_retains_verified_rows_only_while_the_same_file_is_installed(self):
+        path = self.folder / "house.lua"
+        scope = "EU Normal-Alliance"
+        def prices(price):
+            return pack({scope: 120}, [f"FF1|{scope}|3c|c:1,{price},9,1"])
+        site_link._write(path, prices("a"))
+        first = site_link._price_cache(path, {scope})
+        with patch.object(pathlib.Path, "read_text", side_effect=AssertionError("reread unchanged cache")):
+            self.assertEqual(site_link._price_cache(path, {scope}), first)
+        site_link._write(path, prices("b"))
+        self.assertNotEqual(site_link._price_cache(path, {scope}), first)
+        site_link._write(path, "incomplete")
+        with self.assertRaises(ValueError):
+            site_link._price_cache(path, {scope})
+
+    def test_stale_secondary_house_cannot_skip_its_own_requested_download(self):
+        home, neutral = "EU Normal-Alliance", "EU Normal-Neutral"
+        state = {}
+        t = 100 + ffscan.MAX_AGE
+        def feed(houses):
+            return dict(at=max(houses.values()), official=pack(houses, [
+                f"FF1|{s}|{ffscan.enc36(stamp)}|c:1,a,9,1" for s, stamp in houses.items()]))
+        replies = [feed({home: t, neutral: 10}), feed({neutral: t-100})]
+        with patch.object(site_link, "_call", side_effect=replies) as request, patch.object(site_link, "time") as clock:
+            clock.time.return_value = t
+            site_link.exchange(self.game, self.folder, "https://s", "tok", state, {home, neutral}, [], prices_only=True)
+        self.assertEqual(request.call_count, 2)
+        self.assertEqual(state["site"]["price_times"], {home: t, neutral: t-100})
+
+    def test_legacy_revisions_and_numeric_bounds(self):
+        scope = "EU Normal-Alliance"
+        def build(body="c:1,a,9,1,0.c.9.1.0", sales="c:1,2,k", revisions=True):
+            return ffscan.price_file([f"FF3|{scope}|a|{body}"], {scope: 10}, {scope: sales}, revisions)
+        for revision in (False, "scan", True):
+            self.assertIn(scope, ffscan.read_price_pack(build(revisions=revision)))
+        days = "/".join(ffscan.enc36(age) + ".9.a.1.0" for age in range(30))
+        hours = "/".join(ffscan.enc36(age) + ".a" for age in range(24))
+        for history in (days, days + "//" + hours, "//" + hours):
+            self.assertIn(scope, ffscan.read_price_pack(build("c:1,a,9,1," + history)))
+        for invalid in ("//o.a", "//1.0", "0.9.a.1.0//", "//1.a/1.b", "//1.a/0.a", "//0.zzzzzzzzzz",
+                        "//1.a//2.b", "u.1.1.1.1", "0.a.9.1.0/"):
+            with self.subTest(history=invalid), self.assertRaises(ValueError):
+                ffscan.read_price_pack(build("c:1,a,9,1," + invalid))
+        for body in ("c:1,a,b,1,", "c:1,a,9,0,", "c:1,zzzzzzzzzz,9,1,", "c:1,a,9,1,u.9.a.1.0",
+                     "c:1,a,9,1,0.9.a.1.0/0.8.b.1.0"):
+            with self.assertRaises(ValueError):
+                ffscan.read_price_pack(build(body))
+        for sales in ("c:1,2,0", "c:1,2,zz", "c:1,0,k", "c:1,2,k;c:1,2,k"):
+            with self.assertRaises(ValueError):
+                ffscan.read_price_pack(build(sales=sales))
+
+    def test_invalid_or_unrelated_packs_leave_previous_download_in_place(self):
+        state = {}
+        self.run_pass(state)
+        data = self.game / "Interface/AddOns/ForeverFlip_Official/Data.lua"
+        old = data.read_bytes()
+        valid = pack([("EU Normal-Alliance", 50)], ["FF1|EU Normal-Alliance|1e|c:1,b,8,2"])
+        for bad in (valid + "unexpected text", valid[:-15], valid.replace("1e|", "1f|"),
+                    valid.replace("a,9", "b,7") + " ", valid.replace("c:1,b", "c:1,!"),
+                    pack([("US Normal-Alliance", 50)], ["FF1|US Normal-Alliance|1e|c:1,a,9,1"])):
+            with self.subTest(bad=bad[-18:]), patch.object(site_link, "_call", return_value={"official": bad, "at": 50}):
+                with self.assertRaises((ValueError, site_link.LinkError)):
+                    site_link.exchange(self.game, self.folder, "https://s", "tok", state, {"EU Normal-Alliance"}, [])
+                self.assertEqual(data.read_bytes(), old)
+        data.write_text("partial")
+        self.run_pass(state)
+        self.assertEqual(data.read_bytes(), old)
+
+    def test_failure_to_clear_local_plans_does_not_skip_device_revocation(self):
+        site_link.write_plans(self.game, [{"title": "Plan"}], 123)
+        with patch.object(site_link, "load_token", return_value="token"), \
+                patch.object(site_link, "_write", side_effect=OSError("locked")), \
+                patch.object(site_link, "_call", return_value={}) as remote:
+            with self.assertRaisesRegex(OSError, "locked"):
+                site_link.sign_out(self.folder, self.game, "https://s")
+            remote.assert_called_once()
+            self.assertEqual(remote.call_args.args[1], "/api/sync/logout")
 
     def test_legacy_journal_checkpoint_replays_saved_history_once(self):
         stamp = self.saved.stat()
@@ -354,7 +724,7 @@ class Exchange(unittest.TestCase):
         self.assertFalse(list(site_link.listing_snapshots(chars, b"k", now)))
 
     def test_shared_toc_names_the_plans(self):
-        self.assertIn("Plans.lua", acxscan.SHARED_TOC)
+        self.assertIn("Plans.lua", ffscan.SHARED_TOC)
 
 
 if __name__ == "__main__":

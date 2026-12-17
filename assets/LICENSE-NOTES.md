@@ -1,12 +1,16 @@
 # Pictures: where they come from
 
-The pictures of Auction Codex Sync are the design system "Quiet Terminal 2.0" (Dark Graphite and Light
-Silver), delivered as `auction-codex-sync-assets-v2`: colour tokens (`theme/`), line icons (`icons/`, drawn
-by `svgicon.py`), window and tray icons (`app/`, `tray/`) and the page grain (`textures/`). `app-icon.ico`
-is the dark window icon, used for the executable.
+The Forever Flip Sync window, executable and tray use the project's coin artwork (`Подброс`).
+The masters in `docs/design/` are `forever-flip.svg`, `forever-flip-mini.svg` and
+`forever-flip-wordmark.svg`. The mini variant is used in the tray and at 24 pixels and below.
 
-The emblem is redrawn by hand from the approved reference, not an original vector. The status text and the
-window text are Segoe UI from Windows and are not shipped.
+The colour tokens (`theme/`), line icons (`icons/`, drawn by `svgicon.py`) and page grain
+(`textures/`) come from Quiet Terminal 2.0 (Dark Graphite and Light Silver).
+Segoe UI comes from Windows and is not shipped.
+
+The optional classic window uses the project's original 4x PNG artwork from ForeverFlip Sync
+v3.5.0-beta.1 in `classic/`. It was redrawn for this project from an approved raster reference,
+including the derived hover, pressed and disabled states.
 
 This note states their origin and is not a separate licence. Rights in the project name and any
 third-party marks stay with their owners. World of Warcraft and related names belong to Blizzard

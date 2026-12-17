@@ -1,7 +1,7 @@
 r"""Puts the Sync code and the addon's test helpers on the import path.
 
 Several Sync tests run the addon's real Lua through the addon checkout's tests/test_addon.py.
-The addon is looked for in ACX_ADDON, beside this repository (..\addon) and inside it
+The addon is looked for in FF_ADDON, beside this repository (..\addon) and inside it
 (addon\, where CI checks it out). Its tests folder goes last on the path, so a module name
 both repositories use resolves to this one."""
 
@@ -13,11 +13,11 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 
 
 def find_addon():
-    for place in (os.environ.get('ACX_ADDON'), ROOT.parent / 'addon', ROOT / 'addon'):
-        if place and (pathlib.Path(place) / 'AuctionCodex' / 'AuctionCodex.toc').is_file():
+    for place in (os.environ.get('FF_ADDON'), ROOT.parent / 'addon', ROOT / 'addon'):
+        if place and (pathlib.Path(place) / 'ForeverFlip' / 'ForeverFlip.toc').is_file():
             return pathlib.Path(place).resolve()
-    raise ImportError(r'These tests need the Auction Codex addon checkout: clone it beside this '
-                      r'repository as ..\addon, or set ACX_ADDON to its folder.')
+    raise ImportError(r'These tests need the Forever Flip addon checkout: clone it beside this '
+                      r'repository as ..\addon, or set FF_ADDON to its folder.')
 
 
 ADDON = find_addon()

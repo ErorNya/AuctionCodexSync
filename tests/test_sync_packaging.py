@@ -3,18 +3,83 @@
 __import__('_setup')  # this repository and the addon's test helpers on the path
 import json
 import pathlib
+import re
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
 
-import auctioncodex_sync as helper
-import acxscan
+import foreverflip_sync as helper
+import ffscan
+import site_link
+from tools import build_sync_helper as build
+
+
+@unittest.skipUnless(sys.platform == "win32", "Windows executable resources")
+class VersionResourceTests(unittest.TestCase):
+    def test_beta_resource_matches_sync_and_round_trips_through_pyinstaller(self):
+        from PyInstaller.utils.win32 import versioninfo
+
+        info = build.version_resource("3.6.0-beta.1")
+        self.assertEqual(info.ffi.fileVersionMS, (3 << 16) | 6)
+        self.assertEqual(info.ffi.fileVersionLS, 1)
+        self.assertEqual(info.ffi.fileFlags, 2)
+        with tempfile.TemporaryDirectory() as folder:
+            filename = pathlib.Path(folder) / "version.txt"
+            filename.write_text(str(info), encoding="utf-8")
+            restored = versioninfo.load_version_info_from_text_file(filename)
+            self.assertEqual(restored.toRaw(), info.toRaw())
+        for text in ("3.6.0-beta.1 (0xADb)", "ForeverFlipSync.exe", "Forever Flip Sync"):
+            self.assertIn(text.encode("utf-16le"), info.toRaw())
+
+    def test_stable_and_invalid_versions(self):
+        info = build.version_resource("3.6.1")
+        self.assertEqual(info.ffi.fileFlags, 0)
+        self.assertEqual(info.ffi.fileVersionLS, 1 << 16)
+        for version in ("", "beta", "3.6.0-beta.65536", "3.6.65536"):
+            with self.subTest(version=version), self.assertRaises(ValueError):
+                build.version_resource(version)
 
 
 class SharedTocTests(unittest.TestCase):
-    def test_the_shared_data_addon_is_listed_with_auction_codex(self):
-        self.assertIn('## Category-enUS: Auctions', acxscan.SHARED_TOC)
-        self.assertIn('## Group: AuctionCodex', acxscan.SHARED_TOC)
+    def test_the_shared_data_addon_is_listed_with_forever_flip(self):
+        self.assertIn('## Category-enUS: Auctions', ffscan.SHARED_TOC)
+        self.assertIn('## Group: ForeverFlip', ffscan.SHARED_TOC)
+
+    def test_player_docs_and_generated_data_use_the_current_brand(self):
+        root = pathlib.Path(helper.__file__).parent
+        texts = [ffscan.SHARED_TOC, site_link.OFFICIAL_TOC, ffscan.PRICE_HEADER, site_link.plans_file([], 1)]
+        for path in (root / 'README.md', root / 'assets/LICENSE-NOTES.md', root / 'THIRD_PARTY_NOTICES.md'):
+            lines = [line for line in path.read_text(encoding='utf-8').splitlines()
+                     if not line.lstrip().startswith('Copyright (c)')]
+            texts.append(re.sub(r'\]\(https://[^)]+\)', ']', '\n'.join(lines)))
+        for text in texts:
+            self.assertIn('Forever Flip', text)
+            self.assertNotRegex(text, r'(?i)Auction[ _-]*Codex|\bACX\b|\bACX_|AuCodex')
+
+
+class LicenseTests(unittest.TestCase):
+    def test_export_is_offline_and_never_overwrites(self):
+        with tempfile.TemporaryDirectory() as temp, patch.object(helper, "config_dir") as cfg, patch.object(
+                helper, "find_token") as token, patch.object(helper.sys, "stderr", None):
+            dest = pathlib.Path(temp) / "notices"
+            command = ["--export-licenses", str(dest)]
+            self.assertEqual(helper.main(command), 0)
+            for name in ("LICENSE", "THIRD_PARTY_NOTICES.md"):
+                self.assertEqual((dest / name).read_bytes(), (pathlib.Path(helper.__file__).parent / name).read_bytes())
+            (dest / "LICENSE").write_text("keep this", encoding="utf-8")
+            self.assertEqual(helper.main(command), 1)
+            self.assertEqual((dest / "LICENSE").read_text(encoding="utf-8"), "keep this")
+            cfg.assert_not_called()
+            token.assert_not_called()
+
+    def test_frozen_export_requires_a_complete_bundle(self):
+        with tempfile.TemporaryDirectory() as temp, patch.object(helper.sys, "frozen", True, create=True):
+            root = pathlib.Path(temp)
+            with patch.object(helper, "__file__", str(root / "foreverflip_sync.py")):
+                with self.assertRaises(FileNotFoundError):
+                    helper.export_licenses(root / "out")
+                self.assertFalse((root / "out").exists())
 
 
 class RuntimeCheckTests(unittest.TestCase):

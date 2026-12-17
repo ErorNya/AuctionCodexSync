@@ -16,7 +16,7 @@ class GuiStateTests(unittest.TestCase):
         window = SimpleNamespace(args=SimpleNamespace(game=None), config={'game': old}, events=queue.Queue(),
                                  core=SimpleNamespace(find_game=Mock(side_effect=sync_gui.GameNotFound('Missing'))))
         with patch.object(sync_gui.threading, 'Thread') as thread, \
-                patch.dict(sync_gui.os.environ, {'ACX_GAME': '', 'FF_GAME': ''}), \
+                patch.dict(sync_gui.os.environ, {'FF_GAME': ''}), \
                 patch.object(sync_gui, 'moved_candidates', return_value=[new]) as candidates:
             thread.side_effect = lambda target, **kw: SimpleNamespace(start=target)
             sync_gui.SyncWindow.discover(window)
@@ -51,7 +51,7 @@ class GuiStateTests(unittest.TestCase):
                                  share=Mock(get=Mock(return_value=False)), account=None,
                                  status=Mock(), set_busy=Mock(), config={}, events=queue.Queue(),
                                  core=SimpleNamespace(saved_variable_files=Mock(return_value=['save']),
-                                                      community_status=Mock(return_value={})))
+                                                      community_report=Mock(return_value={})))
         window.session = SimpleNamespace(
             upload=False, state={}, sync=Mock(return_value=2),
             refresh_credentials=Mock(side_effect=lambda *a, **kw: setattr(window, 'session', None)))

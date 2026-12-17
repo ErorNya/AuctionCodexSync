@@ -1,30 +1,30 @@
-"""Auction Codex Sync: shares full auction house scans through GitHub.
+"""Forever Flip Sync: shares full auction house scans through GitHub.
 
 The game gives addons no network access, so this small program runs next to the game:
 
-1. Upload. When Auction Codex's SavedVariables file changes (after /reload or logout), the full scans the
-   addon kept (setting "Keep my full scans for the Auction Codex Sync helper") are checked and shared.
+1. Upload. When Forever Flip's SavedVariables file changes (after /reload or logout), the full scans the
+   addon kept (setting "Keep my full scans for the Forever Flip Sync helper") are checked and shared.
    A scan is refused before sending when it is incomplete, older than 7 days or its seal (the
    checksum the addon computed while reading it) does not match because it was changed. A good scan
    goes, unchanged, into a secret gist of your GitHub account, and an issue in the community data
    repository points to it; the repository checks it again, archives it and closes the issue. The
-   gist is deleted afterwards. Any GitHub account can upload, signed in through the Auction Codex
+   gist is deleted afterwards. Any GitHub account can upload, signed in through the Forever Flip
    Sync GitHub App (permissions: the player's gists, issues of the data repository).
-   Sharing needs a GitHub sign-in: the window's "Sign in with GitHub" button (or --login).
+   To share, choose Data sources → GitHub → Sign in or run with --login.
 2. Download. The community summaries of your realms are downloaded and written into the
-   AuctionCodex_Shared addon, which Auction Codex reads at the next /reload or login. No account needed.
-3. Addon updates. New Auction Codex releases are installed (or only announced) from GitHub; beta
+   ForeverFlip_Shared addon, which Forever Flip reads at the next /reload or login. No account needed.
+3. Addon updates. New Forever Flip releases are installed (or only announced) from GitHub; beta
    testers also get the pre-releases. See addon_update.py.
 
 Usage:
-    python auctioncodex_sync.py                 # desktop window on Windows
-    python auctioncodex_sync.py --once          # one sync, then exit
-    python auctioncodex_sync.py --download-only # never upload
-    python auctioncodex_sync.py --console --upload # share scans from the command line
+    python foreverflip_sync.py                 # desktop window on Windows
+    python foreverflip_sync.py --once          # one sync, then exit
+    python foreverflip_sync.py --download-only # never upload
+    python foreverflip_sync.py --console --upload # share scans from the command line
 
-Signing in: the window's "Sign in with GitHub" button, or --login in a console (GitHub's device flow:
+Choose Data sources → GitHub → Sign in or run --login in a console (GitHub's device flow:
 enter the code shown at github.com/login/device). The token is kept encrypted for this Windows user.
-It is also read from ACX_GITHUB_TOKEN (FF_GITHUB_TOKEN before the rename), the config file, or
+It is also read from FF_GITHUB_TOKEN, the config file, or
 the GitHub CLI (gh auth token).
 """
 
@@ -35,6 +35,7 @@ import base64
 import concurrent.futures
 import gzip
 import hashlib
+from http.client import HTTPException
 import json
 import os
 import pathlib
@@ -48,8 +49,8 @@ import urllib.parse
 import urllib.request
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
-import acxscan  # noqa: E402
-from acxscan import scope_file  # noqa: E402
+import ffscan  # noqa: E402
+from ffscan import scope_file  # noqa: E402
 from game_location import locate_game, GameNotFound, AmbiguousGame  # noqa: E402
 import github_login  # noqa: E402
 import site_link  # noqa: E402
@@ -59,7 +60,6 @@ import self_update  # noqa: E402
 
 # The release this helper ships with; `devflow.py release` writes it with the addon's version.
 VERSION = "3.6.0-beta.1"
-OLD_NAME = "ForeverFlip"  # the addon's name before Auction Codex
 DEFAULT_REPO = "ErorNya/AuctionCodex-Data"
 ADDON_REPO = "ErorNya/AuctionCodex"
 UPDATE_EVERY = 6 * 3600  # how often new addon releases are looked for
@@ -81,45 +81,9 @@ def log(message: str) -> None:
 
 def config_dir() -> pathlib.Path:
     base = pathlib.Path(os.environ.get("APPDATA") or str(pathlib.Path.home() / ".config"))
-    path = base / "AuctionCodexSync"
-    take_over_old_folder(base / f"{OLD_NAME}Sync", path)
+    path = base / "ForeverFlipSync"
     path.mkdir(parents=True, exist_ok=True)
     return path
-
-
-def take_over_old_folder(old: pathlib.Path, path: pathlib.Path) -> None:
-    """Moves the helper's folder from before the rename (ForeverFlipSync) to the new name and removes
-    it. Checked at every start, so a folder left by a failed move, or written again by an old helper
-    still running, goes too: what the new folder lacks is copied over, what it has is kept."""
-    if not old.is_dir():
-        return
-    if not path.exists():
-        try:
-            old.rename(path)
-            return
-        except OSError:
-            pass
-    try:
-        for item in old.rglob("*"):
-            target = path / item.relative_to(old)
-            if item.is_dir():
-                target.mkdir(parents=True, exist_ok=True)
-            elif not target.exists():
-                target.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(item, target)
-    except OSError:
-        return  # nothing is removed unless all of it was copied
-    shutil.rmtree(old, ignore_errors=True)
-
-
-def remove_old_shared(addons: pathlib.Path) -> None:
-    """Removes the data addon this helper wrote under the old name (ForeverFlip_Shared), only when
-    it holds nothing but what the helper wrote there."""
-    old = addons / f"{OLD_NAME}_Shared"
-    if not old.is_dir():
-        return
-    if {p.name for p in old.iterdir()} <= {f"{OLD_NAME}_Shared.toc", "Data.lua", "Data.lua.tmp"}:
-        shutil.rmtree(old, ignore_errors=True)
 
 
 def load_json(path: pathlib.Path, default):
@@ -140,11 +104,8 @@ def find_game(given: str | None) -> pathlib.Path:
 
 
 def saved_variable_files(game: pathlib.Path) -> list[pathlib.Path]:
-    """The addon's saved files, and the ForeverFlip.lua of accounts where the addon has not yet
-    taken over the data it kept under its old name (it does at the first login)."""
-    accounts = game / "WTF" / "Account"
-    return sorted(accounts.glob("*/SavedVariables/AuctionCodex.lua")) + sorted(
-        accounts.glob(f"*/SavedVariables/{OLD_NAME}.lua"))
+    """Forever Flip's saved file of every account."""
+    return ffscan.saved_files(game)
 
 
 def find_token(config: dict) -> str | None:
@@ -154,7 +115,7 @@ def find_token(config: dict) -> str | None:
 def token_source(config: dict) -> tuple[str | None, str | None]:
     """The GitHub token for uploads and where it came from: "environment", "helper" (signed in from
     the helper), "config" or "gh" (the GitHub CLI)."""
-    given = os.environ.get("ACX_GITHUB_TOKEN") or os.environ.get("FF_GITHUB_TOKEN")
+    given = os.environ.get("FF_GITHUB_TOKEN")
     if given:
         return given, "environment"
     token = github_login.load_token(config_dir())
@@ -176,14 +137,14 @@ def token_source(config: dict) -> tuple[str | None, str | None]:
 def console_login(config: dict) -> int:
     """Signs in from a console: shows the code, waits for the approval, keeps the token."""
     try:
-        device = github_login.start(github_login.client_id(config), f"AuctionCodexSync/{VERSION}")
+        device = github_login.start(github_login.client_id(config), f"ForeverFlipSync/{VERSION}")
         log(f"Open {device['verification_uri']} and enter the code {device['user_code']}.")
         token = github_login.wait_for_token(github_login.client_id(config), device,
-                                            agent=f"AuctionCodexSync/{VERSION}")
+                                            agent=f"ForeverFlipSync/{VERSION}")
         github_login.save_token(config_dir(), token)
         log(f"Signed in to GitHub as {github_login.whoami(token)}. Scans can be shared now.")
         return 0
-    except (github_login.LoginError, urllib.error.URLError, OSError, ValueError) as exc:
+    except (github_login.LoginError, HTTPException, OSError, ValueError) as exc:
         log(f"Not signed in: {describe(exc)}.")
         return 1
 
@@ -198,7 +159,7 @@ class GitHub:
         data = json.dumps(value).encode() if value is not None else None
         req = urllib.request.Request(API + path, data=data, method=method)
         req.add_header("Accept", "application/vnd.github+json")
-        req.add_header("User-Agent", f"AuctionCodexSync/{VERSION}")
+        req.add_header("User-Agent", f"ForeverFlipSync/{VERSION}")
         req.add_header("X-GitHub-Api-Version", "2022-11-28")
         if self.token:
             req.add_header("Authorization", f"Bearer {self.token}")
@@ -239,10 +200,10 @@ class GitHub:
 PART = 900_000  # characters per gist file, so that every part is returned whole
 
 
-def package(scan: acxscan.RawScan) -> tuple[bytes, dict[str, str]]:
+def package(scan: ffscan.RawScan) -> tuple[bytes, dict[str, str]]:
     """The file to share (the scan, gzip-compressed, unchanged) and its gist parts (base64)."""
     # Level 6, not 9: five times faster (0.3 s against 1.6 s for a full scan) for 4% more bytes.
-    packed = gzip.compress(acxscan.encode_raw(scan).encode("utf-8"), compresslevel=6, mtime=0)
+    packed = gzip.compress(ffscan.encode_raw(scan).encode("utf-8"), compresslevel=6, mtime=0)
     text = base64.b64encode(packed).decode("ascii")
     parts = {f"scan.{k // PART + 1:03d}.b64": text[k:k + PART] for k in range(0, len(text), PART)}
     return packed, parts
@@ -270,12 +231,12 @@ def client_line(game: pathlib.Path | None) -> str:
 def community_market(game: pathlib.Path | None) -> bool:
     """Whether the client takes part in the community exchange: WoW Forever, and Retail when its
     region is known (each region is a market of its own). Classic and the rest do not."""
-    return acxscan.market_of(client_line(game)) is not None
+    return ffscan.market_of(client_line(game)) is not None
 
 
-def issue_body(scan: acxscan.RawScan, digest: str, gist_id: str, client: str = "") -> str:
+def issue_body(scan: ffscan.RawScan, digest: str, gist_id: str, client: str = "") -> str:
     when = time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(scan.at))
-    return (f"A full auction house scan shared by Auction Codex Sync. It is checked, archived and this issue is "
+    return (f"A full auction house scan shared by Forever Flip Sync. It is checked, archived and this issue is "
             f"closed automatically.\n\n"
             f"Taken {when}, {len(scan.rows)} auctions.\n\n"
             f"```\nscope: {scan.scope}\ntime: {scan.at}\nauctions: {len(scan.rows)}\nseal: {scan.seal}\n"
@@ -284,16 +245,15 @@ def issue_body(scan: acxscan.RawScan, digest: str, gist_id: str, client: str = "
 
 
 def raw_section(path: pathlib.Path) -> str:
-    """The part of a saved file from the line `AuctionCodexRaw = ` on, or "" without it. Only that part
+    """The part of a saved file from the line `ForeverFlipRaw = ` on, or "" without it. Only that part
     is decoded and read: the price history before it is most of the file (35 of 42 MB)."""
-    data = path.read_bytes()
-    name = b"ForeverFlipRaw" if path.name == f"{OLD_NAME}.lua" else b"AuctionCodexRaw"
+    data = path.read_bytes().removeprefix(b"\xef\xbb\xbf")
+    name = b"ForeverFlipRaw"
     if not data.startswith(name):
         k = data.find(b"\n" + name)
         if k < 0:
             return ""
         data = data[k + 1:]
-    data = b"AuctionCodexRaw" + data[len(name):]  # read under the one name the parser knows
     # line ends as read_text gave them: Windows ones become \n
     return data.decode("utf-8", errors="replace").replace("\r\n", "\n").replace("\r", "\n")
 
@@ -303,8 +263,8 @@ def shareable_scans(game: pathlib.Path, state: dict, paths=None):
     done = set(state.setdefault("uploaded", []))
     for path in saved_variable_files(game) if paths is None else paths:
         try:
-            scans = acxscan.scans_from_saved_variables(raw_section(path), skip=done, parse=False)
-        except (acxscan.LuaError, ValueError, OSError) as exc:
+            scans = ffscan.scans_from_saved_variables(raw_section(path), skip=done, parse=False)
+        except (ffscan.LuaError, ValueError, OSError) as exc:
             log(f"Cannot read {path}: {exc}")
             continue
         # One scan's rows at a time: all eight parsed at once took 650 MB.
@@ -314,9 +274,9 @@ def shareable_scans(game: pathlib.Path, state: dict, paths=None):
             if ident in done:
                 continue
             if not scan.rows and scan.text:
-                scan.rows = acxscan.parse_rows(scan.text)
+                scan.rows = ffscan.parse_rows(scan.text)
             when = time.strftime("%d.%m %H:%M", time.localtime(scan.at))
-            why = acxscan.check(scan, time.time())
+            why = ffscan.check(scan, time.time())
             if why:
                 rejected = state.setdefault("rejected", {})
                 if rejected.get(ident) != why:
@@ -350,13 +310,13 @@ def upload_new_scans(game: pathlib.Path, hub: GitHub, state: dict, paths=None, c
     for scan, ident, when in shareable_scans(game, state, paths):
         packed, parts = package(scan)
         digest = hashlib.sha256(packed).hexdigest()
-        gist = hub.create_gist(f"Auction Codex scan of {scan.scope}, {when}", parts)
+        gist = hub.create_gist(f"Forever Flip scan of {scan.scope}, {when}", parts)
         try:
             issue = hub.create_issue(f"Scan upload: {scan.scope} {scan.at}", issue_body(scan, digest, gist["id"], client))
-        except (urllib.error.URLError, OSError):
+        except (HTTPException, OSError):
             try:
                 hub.delete_gist(gist["id"])
-            except (urllib.error.URLError, OSError):
+            except (HTTPException, OSError):
                 pass
             raise
         state.setdefault("pending", []).append({"issue": issue["number"], "gist": gist["id"], "scan": ident})
@@ -403,7 +363,7 @@ def follow_uploads(hub: GitHub, state: dict) -> None:
                 waiting.append(item)
                 continue
             answer = hub.last_comment(item["issue"]) or issue.get("state_reason") or "closed"
-        except (OSError, ValueError, KeyError, TypeError) as exc:
+        except (HTTPException, OSError, ValueError, KeyError, TypeError) as exc:
             if isinstance(exc, urllib.error.HTTPError) and exc.code in (404, 410):
                 log(f"Scan {item['scan']}: its issue #{item['issue']} is gone; it is not followed any more.")
                 remember_outcome(state, item["scan"], "closed", f"issue #{item['issue']} is gone")
@@ -415,7 +375,7 @@ def follow_uploads(hub: GitHub, state: dict) -> None:
         remember_outcome(state, item["scan"], upload_outcome(answer), answer)
         try:
             hub.delete_gist(item["gist"])
-        except (urllib.error.URLError, OSError) as exc:
+        except (HTTPException, OSError) as exc:
             if not (isinstance(exc, urllib.error.HTTPError) and exc.code == 404):
                 log(f"Could not delete the gist of {item['scan']} ({describe(exc)}); delete it on GitHub if it stays.")
     state["pending"] = waiting
@@ -439,8 +399,10 @@ def scope_keys(data: bytes, piece: int = 4_000_000) -> set[str]:
 
 
 def my_scopes(game: pathlib.Path) -> set[str]:
-    """Auction houses the player uses: the markets keys in Auction Codex's saved data (Retail's realm-wide
-    houses end in -Server)."""
+    """Include the neutral house for every detected Forever region and ruleset, even before a visit."""
+    if game.name.lower() == "_forever_":
+        detected = profiles.forever_scopes(game)
+        return detected | {scope.rsplit("-", 1)[0] + "-Neutral" for scope in detected}
     scopes = set()
     for path in saved_variable_files(game):
         try:
@@ -465,7 +427,7 @@ def market_path(market: str, file: str) -> str:
 def fetch_shared(repo: str, path: str) -> str | None:
     """A file under shared/ of the data repository, or None when it has none."""
     url = RAW_URL.format(repo=repo, file=path)
-    req = urllib.request.Request(url, headers={"User-Agent": f"AuctionCodexSync/{VERSION}"})
+    req = urllib.request.Request(url, headers={"User-Agent": f"ForeverFlipSync/{VERSION}"})
     try:
         with urllib.request.urlopen(req, timeout=60) as resp:
             return resp.read().decode("utf-8")
@@ -487,14 +449,14 @@ def fetch_status(repo: str, market: str = "") -> dict | None:
 
 def download_shared(game: pathlib.Path, repo: str, uploaded: list[str] | None = None,
                     report: dict | None = None) -> int:
-    """Writes the community summaries of the player's auction houses into AuctionCodex_Shared.
+    """Writes the community summaries of the player's auction houses into ForeverFlip_Shared.
     `report` receives {scope: {scans, own, latest}}: own counts the player's own shared scans,
     which the addon skips (they are in its history already). With the data repository's status.json
     it also gets published_at (when the repository last published a scan of it), checked_at and,
     when the community price is not reliable yet, reason; such a market's summaries are withheld."""
     texts = []
     mine = set(uploaded or [])
-    market = acxscan.market_of(client_line(game)) or ""
+    market = ffscan.market_of(client_line(game)) or ""
     status = fetch_status(repo, market)
     markets = (status or {}).get("markets", {})
     for_addon = {}
@@ -527,26 +489,25 @@ def download_shared(game: pathlib.Path, repo: str, uploaded: list[str] | None = 
             if report is not None:
                 report[scope] = {"scans": 0, "own": 0, "latest": None, **extra}
             continue
-        lines = [line for line in body.splitlines() if line.startswith("FF1|")]
-        texts += lines
+        # A summary belongs to one house even when two names have the same file slug.
+        # The addon also identifies each scan by its house and timestamp.
+        times = set()
+        for line in body.splitlines():
+            at = ffscan.summary_time(line, scope)
+            if at is not None and at not in times:
+                times.add(at)
+                texts.append(line)
         if report is not None:
-            times = []
-            for line in lines:
-                try:
-                    times.append(int(line.split("|")[2], 36))
-                except (IndexError, ValueError):
-                    pass
             own = sum(1 for at in times if f"{scope}@{at}" in mine)
-            report[scope] = {"scans": len(lines), "own": own, "latest": max(times) if times else None, **extra}
+            report[scope] = {"scans": len(times), "own": own, "latest": max(times, default=None), **extra}
     addons = game / "Interface" / "AddOns"
-    folder = addons / "AuctionCodex_Shared"
+    folder = addons / "ForeverFlip_Shared"
     folder.mkdir(parents=True, exist_ok=True)
-    remove_old_shared(addons)
-    (folder / "AuctionCodex_Shared.toc").write_text(acxscan.SHARED_TOC, encoding="utf-8")
+    (folder / "ForeverFlip_Shared.toc").write_text(ffscan.SHARED_TOC, encoding="utf-8")
     if not (folder / "Plans.lua").exists():  # the toc names it; the site link fills it
         (folder / "Plans.lua").write_text(site_link.plans_file([], int(time.time())), encoding="utf-8")
     tmp = folder / "Data.lua.tmp"
-    tmp.write_text(acxscan.lua_data_file(texts, time.time(), uploaded, for_addon or None, LATEST.get(str(game))),
+    tmp.write_text(ffscan.lua_data_file(texts, time.time(), uploaded, for_addon or None, LATEST.get(str(game))),
                    encoding="utf-8")
     shutil.move(str(tmp), str(folder / "Data.lua"))
     return len(texts)
@@ -571,7 +532,7 @@ def check_addon(game: pathlib.Path, config: dict) -> dict:
     beta, beta_auto (the beta was chosen from the installed build, not by the player)}."""
     installed = addon_update.installed_version(game)
     beta, auto = addon_update.channel(config, installed)
-    releases = addon_update.fetch_releases(config.get("addon_repo") or ADDON_REPO, f"AuctionCodexSync/{VERSION}")
+    releases = addon_update.fetch_releases(config.get("addon_repo") or ADDON_REPO, f"ForeverFlipSync/{VERSION}")
     found = addon_update.candidates(releases, beta)
     LATEST[str(game)] = {key: found[0][key] for key in ("version", "beta", "page")} if found else None
     return {"installed": installed, "release": addon_update.newer(installed, releases, beta),
@@ -580,7 +541,7 @@ def check_addon(game: pathlib.Path, config: dict) -> dict:
 
 def apply_beta_choice(config: dict, status: dict) -> bool:
     """Keeps an automatic beta choice in the config, not marked as the player's; True if changed."""
-    if status.get("beta_auto") and not config.get("beta"):
+    if status.get("beta_auto") and not config.get("beta") and not config.get("beta_by_user"):
         config["beta"] = True
         config["beta_by_user"] = False
         return True
@@ -592,18 +553,18 @@ def update_addon(game: pathlib.Path, release: dict, backups: pathlib.Path | None
     if addon_update.is_development_copy(game):
         raise addon_update.UpdateError("the installed addon is a development copy; it is not replaced")
     backups = backups or config_dir() / "addon-backups"
-    result = addon_update.install(game, release, backups, f"AuctionCodexSync/{VERSION}")
+    result = addon_update.install(game, release, backups, f"ForeverFlipSync/{VERSION}")
     when = "restart the game (files were added or removed)" if result["restart"] else "use /reload in game"
     previous = addon_update.brand(result['previous']) if result['previous'] else 'nothing'
-    log(f"Auction Codex updated from {previous} to {addon_update.brand(result['version'])}"
+    log(f"Forever Flip updated from {previous} to {addon_update.brand(result['version'])}"
         f"{' (beta)' if release.get('beta') else ''}: {when}. The previous version is kept in {backups}.")
     return result
 
 
 def check_helper(config: dict, fetch=None, exe=None) -> dict:
-    """{current, release, frozen}: a newer Auction Codex Sync for the chosen channel (self_update)."""
+    """{current, release, frozen}: a newer Forever Flip Sync for the chosen channel (self_update)."""
     fetch = fetch or addon_update.fetch_releases
-    releases = fetch(config.get("addon_repo") or ADDON_REPO, f"AuctionCodexSync/{VERSION}")
+    releases = fetch(config.get("addon_repo") or ADDON_REPO, f"ForeverFlipSync/{VERSION}")
     exe = self_update.running_executable() if exe is None else exe
     return self_update.check(releases, bool(config.get("beta")), VERSION, exe or None)
 
@@ -616,7 +577,7 @@ def addon_pass(game: pathlib.Path, config: dict, install: bool | None = None) ->
     if release is None:
         return status
     if status["development"]:
-        log(f"Auction Codex {addon_update.brand(release['version'])} is out; this installation is a development copy and is left alone.")
+        log(f"Forever Flip {addon_update.brand(release['version'])} is out; this installation is a development copy and is left alone.")
         return status
     if automatic if install is None else install:
         profile = profiles.find_install(config, game)
@@ -624,7 +585,8 @@ def addon_pass(game: pathlib.Path, config: dict, install: bool | None = None) ->
                             if profile else update_addon(game, release))
         status["installed"], status["release"] = release["version"], None
     else:
-        log(f"Auction Codex {addon_update.brand(release['version'])}{' (beta)' if release['beta'] else ''} is available: {release['page']}")
+        version = addon_update.brand(release['version'])
+        log(f"Forever Flip {version}{' (beta)' if release['beta'] else ''} is available. Run with --update-addon to install it.")
     return status
 
 
@@ -662,10 +624,10 @@ def run_once(game: pathlib.Path, repo: str, state: dict, token: str | None, uplo
             try:
                 follow_uploads(hub, state)
                 upload_new_scans(game, hub, state, paths=paths, checkpoint=checkpoint)
-            except (urllib.error.URLError, OSError, ValueError) as exc:
+            except (HTTPException, OSError, ValueError) as exc:
                 errors.append(f"Sharing: {describe(exc)}")
         elif not state.get("warned"):
-            log("Sharing needs a GitHub sign-in: press Sign in with GitHub (or run with --login). "
+            log("Sign in with GitHub under Data sources to share scans (or run with --login). "
                 "Community downloads still work.")
             state["warned"] = True
     count = None
@@ -677,14 +639,14 @@ def run_once(game: pathlib.Path, repo: str, state: dict, token: str | None, uplo
             # answer this Data.lua would lose the release the addon is to name.
             try:
                 check_addon(game, config)
-            except (addon_update.UpdateError, urllib.error.URLError, OSError, ValueError):
+            except (addon_update.UpdateError, HTTPException, OSError, ValueError):
                 pass
         try:
             count = download_shared(game, repo, state.get("uploaded", []), report=report)
             log(f"Community data: {count} scans ready. In game, use /reload to read updated prices.")
             exchange["downloaded_at"] = int(time.time())
             exchange["scopes"] = report
-        except (urllib.error.URLError, OSError, ValueError) as exc:
+        except (HTTPException, OSError, ValueError) as exc:
             errors.append(f"Community download: {describe(exc)}")
     if errors:
         exchange["error"], exchange["error_at"] = "; ".join(errors), int(time.time())
@@ -699,22 +661,56 @@ def _when(at) -> str:
     return time.strftime("%d.%m %H:%M", time.localtime(at))
 
 
-def community_status(state: dict) -> list[str]:
-    """The community exchange for the window, as few lines as say it: an error if the last pass
-    failed, one line per auction house, and one line about the player's own shared scans. When
-    it all went well is on the window's Prices line, and the footer says to /reload."""
+def _positive_count(count) -> int | None:
+    return count if type(count) is int and count > 0 else None
+
+
+def _price_count(count) -> str:
+    if _positive_count(count) is None:
+        return ""
+    return " · 1 price" if count == 1 else f" · {count:,} prices"
+
+
+def community_report(state: dict) -> dict:
+    """Keep website price snapshots and GitHub scan summaries separate for each raw house key."""
     exchange = state.get("exchange") or {}
-    lines = []
+    link = state.get("site") or {}
+    markets = {}
+    report = {"markets": markets}
     ok_at, error_at = exchange.get("ok_at"), exchange.get("error_at") or 0
     if exchange.get("error") and error_at >= (ok_at or 0):
-        lines.append(f"Error {_when(error_at)} · {exchange['error']}")
+        report["github_error"] = f"Error {_when(error_at)} · {exchange['error']}"
+    if link.get("error") and (link.get("error_at") or 0) >= (link.get("ok_at") or 0):
+        report["website"] = f"error {_when(link.get('error_at') or 0)} · {link['error']}"
+    elif link.get("ok_at"):
+        action = "prices and plans downloaded" if link.get("read_only") else "prices, plans and journal exchanged"
+        report["website"] = f"{action} {_when(link['ok_at'])}"
+    price_times = link.get("price_times") or {}
+    if link.get("pack_locked"):
+        price_times = {}
+        report["website_notice"] = "unavailable on this account"
+    elif not price_times and link.get("price_check"):
+        report["website_notice"] = "no detected character market or published snapshot"
+    price_counts = link.get("price_counts")
+    if not isinstance(price_counts, dict):
+        price_counts = {}
     newest_shared = {}
     for ident in state.get("uploaded") or []:
         scope, at = ident.rsplit("@", 1)[0], scan_time(ident)
         newest_shared[scope] = max(newest_shared.get(scope, 0), at)
-    for scope, info in sorted((exchange.get("scopes") or {}).items()):
+    scopes = exchange.get("scopes") or {}
+    for scope in sorted(scopes.keys() | price_times.keys()):
         if scope.startswith(("?-", "-")):
             continue
+        markets[scope] = {
+            "name": house_name(scope),
+            "prices": _positive_count(price_counts.get(scope)) if scope in price_times else None,
+            "price_time": _when(price_times[scope]) if scope in price_times else "",
+            "scans": "",
+        }
+        if scope not in scopes:
+            continue
+        info = scopes[scope]
         scans, own = info.get("scans") or 0, info.get("own") or 0
         reason = info.get("reason")
         if reason:
@@ -728,7 +724,7 @@ def community_status(state: dict) -> list[str]:
         mine = newest_shared.get(scope)
         if mine and mine > (info.get("latest") or 0) and not reason:
             said += " · yours not published yet"
-        lines.append(f"{house_name(scope)}: {said}")
+        markets[scope]["scans"] = said
     results = (state.get("results") or {}).values()
     counts = (("being checked", len(state.get("pending") or [])),
               ("awaiting a second player", sum(1 for r in results if r.get("outcome") == "waiting")),
@@ -736,13 +732,28 @@ def community_status(state: dict) -> list[str]:
     parts = [f"{n} {what}" for what, n in counts if n]
     if exchange.get("shared_at"):
         parts.insert(0, f"sent {_when(exchange['shared_at'])}")
-    if parts:
-        lines.append("Your scans: " + ", ".join(parts))
-    link = state.get("site") or {}
-    if link.get("error") and (link.get("error_at") or 0) >= (link.get("ok_at") or 0):
-        lines.append(f"Site: error {_when(link['error_at'])} · {link['error']}")
-    elif link.get("ok_at"):
-        lines.append(f"Site: prices, plans and journal exchanged {_when(link['ok_at'])}")
+    report["uploads"] = parts
+    return report
+
+
+def community_status(state: dict) -> list[str]:
+    """Render the source report in the existing line-oriented format."""
+    report = community_report(state)
+    lines = []
+    if report.get("github_error"):
+        lines.append(report["github_error"])
+    for row in report["markets"].values():
+        if row["scans"]:
+            lines.append(f"{row['name']}: {row['scans']}")
+    if report["uploads"]:
+        lines.append("Your scans: " + ", ".join(report["uploads"]))
+    if report.get("website"):
+        lines.append("Site: " + report["website"])
+    if report.get("website_notice"):
+        lines.append("Site prices: " + report["website_notice"])
+    for scope, row in report["markets"].items():
+        if row["price_time"]:
+            lines.append(f"Site · {scope}: {row['price_time']}{_price_count(row['prices'])}")
     return lines
 
 
@@ -760,16 +771,17 @@ def house_name(scope: str) -> str:
 
 
 class SyncSession:
-    def __init__(self, game, repo, state, state_path, token, upload, config=None):
+    def __init__(self, game, repo, state, state_path, token, upload, config=None, *, download_only=False):
         self.game, self.repo, self.state = game, repo, state
         self.state_path, self.token, self.upload = state_path, token, upload
         self.config = config or {}
+        self.download_only = download_only
         self.last_seen = {}
         self.next_download = self.next_follow = self.retry_at = 0.0
         self.failures = 0
 
     def refresh_credentials(self, config, force=False):
-        if self.upload and (force or not self.token):
+        if self.upload and not self.download_only and (force or not self.token):
             token = find_token(config)
             if token and token != self.token:
                 self.last_seen = {}
@@ -777,28 +789,50 @@ class SyncSession:
                 self.state.pop('warned', None)
             self.token = token
 
+    def site_failure(self, folder, exc):
+        reason = f"No connection to the site ({exc.reason})" if isinstance(exc, urllib.error.URLError) else str(exc)
+        if isinstance(exc, site_link.SignedOut):
+            try:
+                site_link.forget_site(folder, self.game, self.config)
+            except OSError as error:
+                reason += f". Local sign-out error: {error}"
+        self.state.setdefault("site", {}).update(error=reason, error_at=int(time.time()))
+        return reason
+
+    def download_site_prices(self):
+        folder = config_dir()
+        token = site_link.load_token(folder)
+        if not token:
+            raise site_link.LinkError("Sign in to the site to download prices")
+        first = not (self.game / "Interface/AddOns/ForeverFlip_Official/ForeverFlip_Official.toc").is_file()
+        try:
+            done = site_link.exchange(self.game, folder, site_link.site_url(self.config), token, self.state,
+                                      my_scopes(self.game), [], agent=f"ForeverFlipSync/{VERSION}", prices_only=True)
+        except (site_link.LinkError, HTTPException, OSError, ValueError) as exc:
+            raise site_link.LinkError(self.site_failure(folder, exc)) from exc
+        finally:
+            save_json(self.state_path, self.state)
+        action = "Installed" if done["installed"] else "Up to date"
+        suffix = ". Restart WoW" if first else ". Use /reload in game" if done["installed"] else ""
+        houses = "auction house" if done["houses"] == 1 else "auction houses"
+        counts = self.state.get("site", {}).get("price_counts", {})
+        detail = _price_count(sum(counts.values())) if counts and len(counts) == done["houses"] else ""
+        return f"{action}{detail} · {done['houses']} {houses} · latest {_when(done['at'])}{suffix}"
+
     def site_pass(self):
         """Prices and plans from the site, the journal back to it, when Sync is linked to the site.
-        Its failures are its own: they never hold back the community exchange."""
+        Return None when unlinked, False on failure, or the exchange summary on success."""
         folder = config_dir()
         token = site_link.load_token(folder)
         if not token:
             return None
-        link = self.state.setdefault("site", {})
         try:
             done = site_link.exchange(self.game, folder, site_link.site_url(self.config), token, self.state,
-                                      my_scopes(self.game), saved_variable_files(self.game),
-                                      agent=f"AuctionCodexSync/{VERSION}")
-        except site_link.SignedOut as exc:
-            github_login.forget(folder, site_link.TOKEN_FILE)
-            link["error"], link["error_at"] = str(exc), int(time.time())
-            log(f"Site: {exc}.")
-            return None
-        except (site_link.LinkError, urllib.error.URLError, OSError, ValueError) as exc:
-            reason = f"no connection to the site ({exc.reason})" if isinstance(exc, urllib.error.URLError) else str(exc)
-            link["error"], link["error_at"] = reason, int(time.time())
-            log(f"Site: {reason}.")
-            return None
+                                      my_scopes(self.game), [] if self.download_only else saved_variable_files(self.game),
+                                      agent=f"ForeverFlipSync/{VERSION}")
+        except (site_link.LinkError, HTTPException, OSError, ValueError) as exc:
+            log(f"Site: {self.site_failure(folder, exc)}.")
+            return False
         if done["official"]:
             log("Site: new hourly prices for your auction houses. In game, use /reload to read them.")
         if done["sent"]:
@@ -807,10 +841,12 @@ class SyncSession:
 
     def fingerprint(self):
         result = {}
+        forever = self.game.name.lower() == "_forever_"
         for path in saved_variable_files(self.game):
             try:
                 stat = path.stat()
-                result[str(path)] = (stat.st_mtime_ns, stat.st_size)
+                roster = profiles.roster_fingerprint(path.parent.parent) if forever else None
+                result[str(path)] = (stat.st_mtime_ns, stat.st_size, roster)
             except FileNotFoundError:
                 continue  # the game may replace the file while we inspect it
         return result
@@ -822,26 +858,34 @@ class SyncSession:
 
     def sync(self, force=False):
         before = self.fingerprint()
-        changed = [pathlib.Path(path) for path, stamp in before.items() if self.last_seen.get(path) != stamp]
+        # A roster change or removed account refreshes prices. Only changed saves can add scans.
+        changed = [pathlib.Path(path) for path, stamp in before.items()
+                   if self.last_seen.get(path, ())[:2] != stamp[:2]]
         now = time.monotonic()
-        download = force or bool(changed) or now >= self.next_download
+        download = force or before != self.last_seen or now >= self.next_download
         try:
-            count = run_once(self.game, self.repo, self.state, self.token, self.upload,
+            upload = self.upload and not self.download_only
+            count = run_once(self.game, self.repo, self.state, self.token if upload else None, upload,
                              paths=None if force else changed, download=download,
                              checkpoint=lambda: save_json(self.state_path, self.state), config=self.config)
-        except (urllib.error.URLError, OSError, ValueError, SyncError):
+        except (HTTPException, OSError, ValueError, SyncError):
             # 30 s, then twice as long each time: GitHub down or over its limit is not asked every
             # half minute for hours.
             self.failures += 1
             self.retry_at = time.monotonic() + min(30 * 2 ** (self.failures - 1), 900)
+            # The private site has its own server. A GitHub outage must not delay it.
+            if download:
+                self.site_pass()
             raise
         else:
             self.last_seen = before  # a save made during the transfer must trigger another pass
-            if download or changed:
-                self.site_pass()
             self.retry_at = self.failures = 0
             self.next_follow = time.monotonic() + 60
             if download:
+                # Keep the community progress, but report a failed site transfer to the GUI and --once.
+                if self.site_pass() is False:
+                    self.next_download = time.monotonic() + 60
+                    raise SyncError("Site sync failed")
                 # Just after an upload the data repository has not published it yet: look again soon
                 # instead of a quarter of an hour later.
                 soon = bool(self.state.get("pending"))
@@ -854,10 +898,11 @@ class SyncSession:
 def arguments(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--game", help="Forever client, its parent installation folder, or Wow.exe")
-    parser.add_argument("--repo", default=None, help=f"community data repository (default {DEFAULT_REPO})")
+    parser.add_argument("--repo", default=None, help="override the Forever Flip community data repository (owner/name)")
     parser.add_argument("--once", action="store_true", help="one console sync, then exit")
     sharing = parser.add_mutually_exclusive_group()
-    sharing.add_argument("--download-only", action="store_true", help="never upload scans")
+    sharing.add_argument("--download-only", action="store_true", help="download only, without sharing scans, journal entries or listings")
+    sharing.add_argument("--site-prices", action="store_true", help="download site prices and history for detected WoW Forever characters, then exit")
     sharing.add_argument("--upload", action="store_true", help="enable sharing for this run")
     parser.add_argument("--interval", type=int, default=60, help="console check interval (default 60 seconds)")
     mode = parser.add_mutually_exclusive_group()
@@ -866,12 +911,14 @@ def arguments(argv=None):
     parser.add_argument("--paused", action="store_true", help="open the window with automatic sync paused")
     parser.add_argument("--tray", action="store_true",
                         help="start hidden in the tray (how Windows starts it at sign-in)")
-    parser.add_argument("--update-addon", action="store_true", help="install a newer Auction Codex release, then exit")
+    parser.add_argument("--update-addon", action="store_true", help="install a newer Forever Flip release, then exit")
     parser.add_argument("--beta", action="store_true", help="be a beta tester: include pre-releases (remembered)")
     parser.add_argument("--no-beta", action="store_true", help="stop getting pre-releases (remembered)")
     account = parser.add_mutually_exclusive_group()
     account.add_argument("--login", action="store_true", help="sign in to GitHub (device code), then exit")
     account.add_argument("--logout", action="store_true", help="forget the GitHub sign-in, then exit")
+    parser.add_argument("--export-licenses", type=pathlib.Path, metavar="NEW_FOLDER",
+                        help="copy the software and dependency licenses to a new folder and exit offline")
     parser.add_argument("--self-test", action="store_true", help="check the packaged TLS and GUI runtime without syncing")
     parser.add_argument("--self-test-network", action="store_true", help="also test a public community-index download")
     parser.add_argument("--self-test-report", type=pathlib.Path, help="write the self-test result as JSON")
@@ -908,8 +955,36 @@ def runtime_check(check_gui=True, check_network=False):
             'tray': tray.available()}
 
 
+def export_licenses(target):
+    """Export only public notices. Never merge with an existing folder."""
+    root = pathlib.Path(__file__).resolve().parent
+    if getattr(sys, 'frozen', False):
+        source = root / 'LICENSES'
+        if not all((source / name).is_file() for name in ('LICENSE', 'THIRD_PARTY_NOTICES.md', 'RUNTIME.txt')):
+            raise FileNotFoundError("Incomplete license bundle")
+        # Read before creating the destination, which could be inside source.
+        notices = {p.name: p.read_bytes() for p in source.iterdir() if p.is_file() and not p.is_symlink()}
+    else:
+        notices = {name: (root / name).read_bytes() for name in ('LICENSE', 'THIRD_PARTY_NOTICES.md')}
+        for p in (root / 'LICENSES').glob('*.txt'):
+            if p.is_file() and not p.is_symlink():
+                notices[p.name] = p.read_bytes()
+    target.mkdir()
+    for name, data in notices.items():
+        with (target / name).open('xb') as handle:
+            handle.write(data)
+
+
 def main(argv=None) -> int:
     args = arguments(argv)
+    if args.export_licenses is not None:
+        try:
+            export_licenses(args.export_licenses)
+        except OSError as error:
+            if sys.stderr:
+                print(f"License export failed ({type(error).__name__}). Choose a new writable folder.", file=sys.stderr)
+            return 1
+        return 0
     if args.self_test:
         try:
             result = runtime_check(check_network=args.self_test_network)
@@ -934,16 +1009,16 @@ def main(argv=None) -> int:
         return console_login(config)
     if args.update_addon:
         try:
-            game = find_game(args.game or os.environ.get("ACX_GAME") or os.environ.get("FF_GAME") or config.get("game"))
+            game = find_game(args.game or os.environ.get("FF_GAME") or config.get("game"))
             status = addon_pass(game, config, install=True)
             if apply_beta_choice(config, status):
                 save_json(folder / "config.json", config)
-        except (GameNotFound, AmbiguousGame, addon_update.UpdateError, urllib.error.URLError, OSError, ValueError) as exc:
+        except (GameNotFound, AmbiguousGame, addon_update.UpdateError, HTTPException, OSError, ValueError) as exc:
             log(f"Addon update: {describe(exc)}.")
             return 1
         if not status.get("result") and status.get("release") is None:
             have = addon_update.brand(status['installed']) if status['installed'] else '(not installed)'
-            log(f"Auction Codex {have} is the newest"
+            log(f"Forever Flip {have} is the newest"
                 f"{' (beta releases included)' if status['beta'] else ''}.")
         return 0
     if args.logout:
@@ -951,11 +1026,11 @@ def main(argv=None) -> int:
         log("Signed out: the helper's GitHub sign-in was removed. To revoke it on GitHub too, see "
             "Settings > Applications > Authorized GitHub Apps.")
         return 0
-    if not args.once and not args.console and (args.gui or os.name == "nt"):
+    if not args.site_prices and not args.once and not args.console and (args.gui or os.name == "nt"):
         import sync_gui
         return sync_gui.launch(args, config, folder, sys.modules[__name__])
     try:
-        game = find_game(args.game or os.environ.get("ACX_GAME") or os.environ.get("FF_GAME") or config.get("game"))
+        game = find_game(args.game or os.environ.get("FF_GAME") or config.get("game"))
     except (GameNotFound, AmbiguousGame) as exc:
         log(str(exc))
         log('Use --game "<your Forever folder>" or start the desktop window to choose it.')
@@ -967,10 +1042,22 @@ def main(argv=None) -> int:
     state = load_json(state_path, {})
     if not isinstance(state, dict):
         state = {}
+    if args.site_prices:
+        try:
+            log(SyncSession(game, repo, state, state_path, None, False, config, download_only=True).download_site_prices())
+            return 0
+        except (site_link.LinkError, HTTPException, OSError, ValueError) as exc:
+            log(f"Site prices: {exc}")
+            return 1
     upload = not args.download_only and (args.upload or bool(config.get('upload', False)))
     token = find_token(config) if upload else None
-    session = SyncSession(game, repo, state, state_path, token, upload, config)
-    log(f"Auction Codex Sync {addon_update.sync_brand(VERSION)}: {game}; {'sharing and downloads' if token else 'downloads only'}.")
+    session = SyncSession(game, repo, state, state_path, token, upload, config, download_only=args.download_only)
+    mode = "sharing scans" if token else "scan sharing off"
+    if args.download_only:
+        mode = "downloads only"
+    elif site_link.load_token(folder):
+        mode += ", private site sync on"
+    log(f"Forever Flip Sync {addon_update.sync_brand(VERSION)}: {game}. {mode}.")
     next_update = 0.0
     while True:
         failed = False
@@ -978,13 +1065,13 @@ def main(argv=None) -> int:
             next_update = time.monotonic() + UPDATE_EVERY
             try:
                 addon_pass(game, config)
-            except (addon_update.UpdateError, urllib.error.URLError, OSError, ValueError) as exc:
+            except (addon_update.UpdateError, HTTPException, OSError, ValueError) as exc:
                 log(f"Addon update: {describe(exc)}.")
         try:
             if args.once or session.due():
                 session.sync(force=args.once)
-        except (urllib.error.URLError, OSError, ValueError, SyncError) as exc:
-            log(f"{exc}. Trying again soon; unsent scans are kept.")
+        except (HTTPException, OSError, ValueError, SyncError) as exc:
+            log(f"{exc}. Unsent scans are kept." if args.once else f"{exc}. Trying again soon; unsent scans are kept.")
             failed = True
         if args.once:
             return 1 if failed else 0
@@ -993,7 +1080,7 @@ def main(argv=None) -> int:
 
 if __name__ == "__main__":
     # The packaged GUI has no console. Explicit command-line runs may attach to their terminal.
-    if os.name == 'nt' and sys.stdout is None and any(a in sys.argv for a in ('--console', '--once', '--help', '--login', '--logout', '--update-addon')):
+    if os.name == 'nt' and sys.stdout is None and any(a in sys.argv for a in ('--console', '--once', '--site-prices', '--help', '--login', '--logout', '--update-addon')):
         import ctypes
         attached = ctypes.windll.kernel32.AttachConsole(-1)
         if not attached and any(a in sys.argv for a in ('--console', '--login', '--update-addon')):

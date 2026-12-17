@@ -1,4 +1,4 @@
-"""The colours of Auction Codex Sync and the Windows theme they follow.
+"""The colours of Forever Flip Sync and the Windows theme they follow.
 
 The values come from assets/theme/tokens.json (the design system's "Quiet Terminal 2.0": Dark Graphite
 and Light Silver). `Palette` holds the current set; the window reads `palette.panel`, `palette.text` and so
@@ -19,6 +19,16 @@ ASSETS = pathlib.Path(getattr(sys, '_MEIPASS', pathlib.Path(__file__).resolve().
 NAMES = ('dark', 'light')
 PERSONALIZE = r'Software\Microsoft\Windows\CurrentVersion\Themes\Personalize'
 
+# The original Sync window is always light, independently of Windows' mode.
+CLASSIC = {
+    'bg': '#EAF2FF', 'panel': '#FFFFFF', 'panel-edge': '#BDCEFA', 'line': '#D3DFF6',
+    'surface': '#F7FAFF', 'control-edge': '#ADC0E8', 'text': '#07163D', 'muted': '#304879',
+    'accent': '#0066FF', 'accent-text': '#0056DA', 'accent-soft': '#DEEAFF',
+    'brand-on-page': '#0056DA', 'primary-fill': '#0066FF', 'focus': '#0066FF',
+    'switch-fill': '#0066FF', 'switch-off': '#BCCBE5', 'disabled-text': '#7B8BAA',
+    'success': '#137D3B', 'warning': '#985100', 'danger': '#C31F26',
+}
+
 
 def load_tokens(folder: pathlib.Path = ASSETS) -> dict:
     with open(folder/'theme'/'tokens.json', encoding='utf-8') as handle:
@@ -37,14 +47,14 @@ def _read_mode(value: str, default: str = 'dark') -> str:
 
 
 def system_theme() -> str:
-    """The theme of the app: ACX_SYNC_THEME ("dark" or "light") wins, else Windows' app mode."""
-    choice = (os.environ.get('ACX_SYNC_THEME') or os.environ.get('FF_SYNC_THEME') or '').lower()
+    """The theme of the app: FF_SYNC_THEME ("dark" or "light") wins, else Windows' app mode."""
+    choice = (os.environ.get('FF_SYNC_THEME') or '').lower()
     return choice if choice in NAMES else _read_mode('AppsUseLightTheme')
 
 
 def taskbar_theme() -> str:
     """The theme of the taskbar, which can differ from the apps': it decides the tray icon's colours."""
-    choice = (os.environ.get('ACX_SYNC_THEME') or os.environ.get('FF_SYNC_THEME') or '').lower()
+    choice = (os.environ.get('FF_SYNC_THEME') or '').lower()
     return choice if choice in NAMES else _read_mode('SystemUsesLightTheme')
 
 
@@ -52,7 +62,8 @@ class Palette:
     """The current theme's tokens as attributes: `edge` for "panel-edge", `cut` as a number of DIPs."""
 
     def __init__(self, tokens: dict | None = None):
-        self.tokens = tokens or load_tokens()
+        self.tokens = dict(tokens or load_tokens())
+        self.tokens['classic'] = {**self.tokens.get('light', {}), **CLASSIC}
         self.name = ''
         self.use(system_theme())
 
@@ -73,6 +84,10 @@ class Palette:
     @property
     def dark(self) -> bool:
         return self.name == 'dark'
+
+    @property
+    def classic(self) -> bool:
+        return self.name == 'classic'
 
 
 def set_title_bar(window, dark: bool) -> bool:

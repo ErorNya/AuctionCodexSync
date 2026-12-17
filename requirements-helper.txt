@@ -1,3 +1,4 @@
-# What the packaged Sync helper needs besides the standard library (tools/build_sync_helper.py).
-pystray==0.19.5
-pillow==13.0.0
+# Keep Windows tests and the build on the same runtime and packager.
+Pillow==13.0.0
+pystray==0.19.5 ; sys_platform == "win32"
+PyInstaller==6.22.3 ; sys_platform == "win32"

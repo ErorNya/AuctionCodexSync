@@ -1,12 +1,13 @@
 """The design system in the window: the palette, the SVG icons, the Windows theme and the live switch."""
 __import__('_setup')  # this repository and the addon's test helpers on the path
 import argparse
+import json
 import pathlib
 import tempfile
 import unittest
 from unittest.mock import patch
 
-import auctioncodex_sync as helper
+import foreverflip_sync as helper
 import svgicon
 import sync_gui
 import theme
@@ -34,10 +35,10 @@ class PaletteTests(unittest.TestCase):
         self.assertFalse(palette.use('sepia'), 'unknown')
 
     def test_the_environment_overrides_windows(self):
-        with patch.dict('os.environ', {'ACX_SYNC_THEME': 'light'}):
+        with patch.dict('os.environ', {'FF_SYNC_THEME': 'light'}):
             self.assertEqual(theme.system_theme(), 'light')
             self.assertEqual(theme.taskbar_theme(), 'light')
-        with patch.dict('os.environ', {'ACX_SYNC_THEME': 'dark'}):
+        with patch.dict('os.environ', {'FF_SYNC_THEME': 'dark'}):
             self.assertEqual(theme.system_theme(), 'dark')
 
     def test_windows_light_mode_is_read_from_the_apps_value(self):
@@ -47,7 +48,7 @@ class PaletteTests(unittest.TestCase):
         for value, expected in ((1, 'light'), (0, 'dark')):
             fake = type('Reg', (), {'HKEY_CURRENT_USER': 0, 'OpenKey': lambda *a: Key(),
                                     'QueryValueEx': lambda k, name: (value, 4)})
-            with patch.dict('sys.modules', {'winreg': fake}), patch.dict('os.environ', {'ACX_SYNC_THEME': ''}):
+            with patch.dict('sys.modules', {'winreg': fake}), patch.dict('os.environ', {'FF_SYNC_THEME': ''}):
                 self.assertEqual(theme.system_theme(), expected)
 
 
@@ -92,11 +93,135 @@ class WindowThemeTests(unittest.TestCase):
         self.addCleanup(sync_gui.C.use, sync_gui.C.name)
         sync_gui.C.use('dark')
         args = argparse.Namespace(paused=True, download_only=False, upload=False, game=None, repo=None)
-        with patch.object(sync_gui.SyncWindow, 'discover'), patch.object(sync_gui.SyncWindow, 'check_account'):
+        with patch.object(sync_gui.SyncWindow, 'discover'), patch.object(sync_gui.SyncWindow, 'check_account'), \
+                patch.object(sync_gui.autostart, 'enabled', return_value=False):
             self.window = sync_gui.SyncWindow(self.root, args, {}, pathlib.Path(self.tmp.name), helper)
         self.window.tray.show = lambda notice=None: True
         self.window.tray.hide = lambda: None
         self.window.set_busy(False)
+
+    def test_house_joins_website_snapshots_and_github_scans_without_losing_neutral(self):
+        state = {'site': {'price_times': {'EU Hardcore-Alliance': 3000, 'EU Hardcore-Neutral': 4000},
+                          'price_counts': {'EU Hardcore-Alliance': 29057, 'EU Hardcore-Neutral': 6256}},
+                 'exchange': {'scopes': {'EU Normal (HC)-Alliance': {'scans': 3, 'own': 1},
+                                         'EU Normal (HC)-Neutral': {}}}}
+        report = helper.community_report(state)
+        rows = sync_gui.market_rows(report, True)
+        self.assertEqual(len(rows), 2)
+        self.assertEqual(rows[0], ['EU Hardcore (Alliance)', '29,057 prices', helper._when(3000), '3 scans'])
+        self.assertEqual(rows[1], ['EU Hardcore (Neutral)', '6,256 prices', helper._when(4000), 'Nothing published yet'])
+        self.assertTrue(all(row[1].startswith('Saved') for row in sync_gui.market_rows(report, False)))
+        state['site']['pack_locked'] = True
+        rows = sync_gui.market_rows(helper.community_report(state), True)
+        self.assertEqual(rows[0][1:], ['Unavailable', '', '3 scans'])
+        self.assertEqual(sync_gui.status_tone(rows[0][1]), 'danger')
+
+    def test_source_labels_survive_small_width_and_theme_rebuild(self):
+        w = self.window
+        w.show_community({'site': {'price_times': {'EU Normal-Neutral': 2000},
+                                   'price_counts': {'EU Normal-Neutral': 1000}},
+                          'exchange': {'scopes': {'EU Normal-Neutral': {'scans': 2}}, 'shared_at': 2500},
+                          'results': {'scope@1': {'outcome': 'refused'}}})
+
+        def labels(widget):
+            for child in widget.winfo_children():
+                if child.winfo_class() == 'Label':
+                    yield child.cget('text')
+                yield from labels(child)
+
+        with patch.object(sync_gui.site_link, 'load_token', return_value='token'):
+            w.refresh_site_state()
+            w.layout()
+            wide = list(labels(w.exchange))
+            self.assertIn('Website · Hourly prices', wide)
+            self.assertIn('GitHub · Community scans', wide)
+            self.assertIn('1 refused', wide)
+            self.assertEqual(wide.count('EU Normal (Neutral)'), 1)
+            self.assertEqual(len({button.winfo_reqwidth() for button in
+                                  (w.sync_button, w.update_button, w.prices_button, w.site_button, w.login_button)}), 1)
+            w.classic_button.toggle()
+            w.layout()
+            self.assertEqual(list(labels(w.exchange)), wide)
+            self.assertEqual(len({button.winfo_reqwidth() for button in
+                                  (w.sync_button, w.update_button, w.prices_button, w.site_button, w.login_button)}), 1)
+            w.classic_button.toggle()
+            w.apply_theme('light')
+        w.exchange.fit(w.s(320))
+        narrow = list(labels(w.exchange))
+        self.assertEqual(narrow[0:2], ['EU Normal (Neutral)', 'Website'])
+        self.assertIn('1,000 prices', narrow[2])
+        self.assertEqual(narrow[3:5], ['GitHub', '2 scans'])
+        w.refresh_site_state()
+        w.layout()
+        self.assertIn('Saved · 1,000 prices', list(labels(w.exchange)))
+
+    def test_classic_is_opt_in_and_switches_live_during_sign_in_or_sync(self):
+        w = self.window
+        self.assertFalse(w.classic.get())
+        w.config.update(automatic=False, upload=True)
+        original = dict(w.config)
+        w.share.set(True)
+        w.session = session = object()
+        w.picker.set('WoW Forever', 'Game folder', '2 games')
+        w.site_running = w.login_running = True
+        w.login_button.configure(text='Cancel')
+        w.site_code.set('AAA-BBB')
+        w.code_text.set('TEST-CODE')
+        w.set_busy(True)
+        w.toggle_log()
+        w.flush_log(['Sample entry'])
+        old_menu = w.game_menu
+        before = len(w.classic.trace_info())
+        with patch.object(theme, 'system_theme', return_value='light'):
+            for name in ('classic', 'light'):
+                w.classic_button.toggle()
+                self.assertEqual(sync_gui.C.name, name)
+                self.assertFalse(old_menu.winfo_exists())
+                self.assertEqual(len(w.classic.trace_info()), before)
+                self.assertEqual(json.loads((w.folder / 'config.json').read_text(encoding='utf-8')),
+                                 dict(original, classic_ui=name == 'classic'))
+                self.assertIs(w.session, session)
+                self.assertTrue(w.busy and w.sync_button.disabled and w.share.get())
+                self.assertFalse(w.auto.get())
+                self.assertEqual(w.picker.detail, 'Game folder')
+                self.assertEqual(w.site_button.text, 'Cancel')
+                self.assertEqual(w.login_button.text, 'Cancel')
+                self.assertTrue(w.site_code_box.winfo_manager() and w.code_box.winfo_manager())
+                self.assertEqual((w.site_code.get(), w.code_text.get()), ('AAA-BBB', 'TEST-CODE'))
+                self.assertIn('Sample entry', w.output.get('1.0', 'end'))
+                self.assertTrue(w.log_open)
+                canvas = w.bg
+                w.watch_theme()
+                self.assertIs(w.bg, canvas)
+
+    def test_saved_classic_appearance_applies_at_startup_and_wraps_status(self):
+        root = sync_gui.tk.Toplevel(self.root)
+        root.withdraw()
+        with patch.object(sync_gui.autostart, 'enabled', return_value=False), \
+                patch.object(sync_gui.SyncWindow, 'discover'), patch.object(sync_gui.SyncWindow, 'check_account'):
+            w = sync_gui.SyncWindow(root, self.window.args, {'classic_ui': True}, self.window.folder, helper)
+        self.assertTrue(w.classic.get() and sync_gui.C.classic)
+        self.assertIsInstance(w.discord, sync_gui.DiscordBanner)
+        message = 'Waiting for website authentication. ' * 6
+        w.status.set(message)
+        w.draw_header(w.s(380))
+        statuses = [i for i in w.bg.find_withtag('header') if w.bg.type(i) == 'text'
+                    and w.bg.itemcget(i, 'text') == message]
+        self.assertEqual(len(statuses), 1)
+        x1, y1, x2, y2 = w.bg.bbox(statuses[0])
+        self.assertTrue(0 < x1 < x2 < w.s(380))
+        self.assertTrue(w.s(65) < y1 < y2 < w.header_bottom)
+
+    def test_failed_appearance_save_keeps_the_current_mode_and_settings(self):
+        w = self.window
+        canvas, before = w.bg, dict(w.config)
+        with patch.object(w.core, 'save_json', side_effect=OSError('read only')):
+            w.classic_button.toggle()
+        self.assertEqual(w.config, before)
+        self.assertFalse(w.classic.get())
+        self.assertIs(w.bg, canvas)
+        self.assertEqual(w.tone_name, 'warn')
+        self.assertIn('read only', w.status.get())
 
     def test_a_windows_theme_change_rebuilds_the_window_without_losing_what_it_shows(self):
         w = self.window
@@ -148,8 +273,17 @@ class WindowThemeTests(unittest.TestCase):
         w = self.window
         words = ' '.join(str(w.bg.itemcget(i, 'text')) for i in w.bg.find_withtag('header')
                          if w.bg.type(i) == 'text').replace(' ', '')
-        self.assertNotIn('ForeverFlip', words)
-        self.assertEqual(w.root.title(), 'Auction Codex Sync')
+        self.assertNotIn('AUCTIONCODEX', words.upper())
+        self.assertEqual(len(w.bg.find_withtag('coin')), 1)
+        self.assertEqual(len(w.bg.find_withtag('wordmark')) + words.upper().count('FOREVERFLIP'), 1)
+        self.assertEqual(w.root.title(), 'Forever Flip Sync')
+
+    def test_header_is_readable_without_the_wordmark_asset(self):
+        w = self.window
+        with patch.object(w.img, 'wordmark', return_value=None):
+            w.draw_header(w.s(380))
+        words = ''.join(w.bg.itemcget(i, 'text') for i in w.bg.find_withtag('header') if w.bg.type(i) == 'text')
+        self.assertIn('FOREVERFLIP', words)
 
     def test_the_tray_icon_follows_the_status_and_the_taskbar(self):
         w = self.window
