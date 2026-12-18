@@ -464,6 +464,22 @@ def my_scopes(game: pathlib.Path) -> set[str]:
     """Include the neutral house for every detected Forever region and ruleset, even before a visit."""
     if game.name.lower() == "_forever_":
         detected = profiles.forever_scopes(game)
+        # The houses found are remembered for this game: a later save that names no character (the
+        # addon's data lost, or not yet written) still gets prices for them (profiles.fallback_scopes).
+        known_path = config_dir() / "houses.json"
+        known = load_json(known_path, {})
+        known = known if isinstance(known, dict) else {}
+        key = str(game).casefold()
+        if detected:
+            if sorted(detected) != known.get(key):
+                known[key] = sorted(detected)
+                try:
+                    save_json(known_path, known)
+                except OSError:
+                    pass
+        else:
+            remembered = known.get(key)
+            detected = profiles.fallback_scopes(game, remembered if isinstance(remembered, list) else ())
         return detected | {scope.rsplit("-", 1)[0] + "-Neutral" for scope in detected}
     scopes = set()
     for path in saved_variable_files(game):

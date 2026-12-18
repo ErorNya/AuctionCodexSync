@@ -376,7 +376,8 @@ class SyncSessionTests(unittest.TestCase):
             saved.unlink()
             self.assertTrue(session.due())
             session.sync()
-            self.assertEqual(markets, [eu, eu | us, eu, set()])
+            # No save left, but character folders: the houses found before still get prices.
+            self.assertEqual(markets, [eu, eu | us, eu, eu])
             self.assertTrue(community.call_args.kwargs['download'])
             self.assertFalse(session.due())
         self.assertEqual(json.loads(self.state_path.read_text()), {})

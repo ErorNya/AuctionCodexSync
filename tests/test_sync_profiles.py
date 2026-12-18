@@ -221,3 +221,54 @@ class BetaChannelTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class FallbackHouses(unittest.TestCase):
+    """A save that names no character's house, while the game has character folders."""
+
+    def game(self, tmp, pack=True, portal='EU'):
+        game = pathlib.Path(tmp) / '_forever_'
+        (game / 'WTF' / 'Account' / '1#1' / '93' / 'Lasqa-Twinpeaks').mkdir(parents=True)
+        saved = game / 'WTF' / 'Account' / '1#1' / 'SavedVariables'
+        saved.mkdir(parents=True)
+        (saved / 'ForeverFlip.lua').write_text('ForeverFlipData = {\n["chars"] = {\n},\n["markets"] = {\n},\n}\n',
+                                               encoding='utf-8')
+        (game / 'WTF' / 'Config.wtf').write_text(f'SET portal "{portal}"\n', encoding='utf-8')
+        if pack:
+            data = game / 'Interface' / 'AddOns' / 'ForeverFlip_Official' / 'Data.lua'
+            data.parent.mkdir(parents=True)
+            data.write_text('local covered = {\n    ["EU Normal-Alliance"] = 1,\n    ["EU Normal-Neutral"] = 1,\n}\n',
+                            encoding='utf-8')
+        return game
+
+    def test_remembered_houses_come_first(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            game = self.game(tmp)
+            self.assertEqual(profiles.forever_scopes(game), set())
+            self.assertEqual(profiles.fallback_scopes(game, ['EU Hardcore-Horde']), {'EU Hardcore-Horde'})
+
+    def test_then_the_installed_price_pack(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            game = self.game(tmp)
+            self.assertEqual(profiles.fallback_scopes(game), {'EU Normal-Alliance', 'EU Normal-Neutral'})
+
+    def test_then_the_regions_normal_houses(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            game = self.game(tmp, pack=False, portal='US')
+            self.assertEqual(profiles.fallback_scopes(game),
+                             {'US Normal-Alliance', 'US Normal-Horde', 'US Normal-Neutral'})
+
+    def test_no_character_folder_no_houses(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            game = self.game(tmp)
+            (game / 'WTF' / 'Account' / '1#1' / '93' / 'Lasqa-Twinpeaks').rmdir()
+            (game / 'WTF' / 'Account' / '1#1' / '93').rmdir()
+            self.assertEqual(profiles.fallback_scopes(game), set())
+
+    def test_sync_remembers_found_houses_for_a_later_empty_save(self):
+        import foreverflip_sync as helper
+        with tempfile.TemporaryDirectory() as tmp:
+            game = self.game(tmp, pack=False)
+            with patch.object(profiles, 'forever_scopes', return_value={'EU Hardcore-Horde'}):
+                self.assertEqual(helper.my_scopes(game), {'EU Hardcore-Horde', 'EU Hardcore-Neutral'})
+            self.assertEqual(helper.my_scopes(game), {'EU Hardcore-Horde', 'EU Hardcore-Neutral'})

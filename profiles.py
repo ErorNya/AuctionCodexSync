@@ -266,6 +266,63 @@ def _account_scopes(path: pathlib.Path, stamp: tuple[int, int], names: frozenset
     return frozenset(scopes)
 
 
+def forever_characters(game: pathlib.Path) -> bool:
+    """Whether the game has made a character folder (WTF/Account/<account>/<number>/<name>) in any
+    account: a character played here, even when the addon's save names none of them."""
+    for account in pathlib.Path(game).glob("WTF/Account/*"):
+        try:
+            names = _roster(account) if account.is_dir() else None
+        except OSError:
+            continue
+        if names:
+            return True
+    return False
+
+
+def _region(game: pathlib.Path) -> str | None:
+    """The client's region (EU, US, KR, TW): the Battle.net branch, else the portal in Config.wtf."""
+    region = (client_info(game).get("region") or "").upper()
+    if region in ("EU", "US", "KR", "TW"):
+        return region
+    try:
+        text = (pathlib.Path(game) / "WTF" / "Config.wtf").read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+    found = re.search(r'^SET portal "(EU|US|KR|TW)"', text, re.M | re.I)
+    return found[1].upper() if found else None
+
+
+OFFICIAL_PACK = pathlib.Path("Interface/AddOns/ForeverFlip_Official/Data.lua")
+
+
+def _pack_scopes(game: pathlib.Path) -> set[str]:
+    """The houses of the site price pack installed for this game (its `covered` table)."""
+    try:
+        with (pathlib.Path(game) / OFFICIAL_PACK).open(encoding="utf-8", errors="replace") as source:
+            head = source.read(20_000)
+    except OSError:
+        return set()
+    block = re.search(r"local covered = \{(.*?)\n\}", head, re.S)
+    found = re.findall(r'\["([^"]+)"\] = \d+', block[1]) if block else []
+    return {scope for scope in found if ffscan.site_scope(scope) == scope}
+
+
+def fallback_scopes(game: pathlib.Path, remembered=()) -> set[str]:
+    """Houses for site prices when the addon's save names no character's house (a save written
+    empty, or the addon not yet run with /reload), while the game's character folders show that
+    someone plays here. A folder gives only a number and a name, not the ruleset or the faction, so:
+    the houses Sync last found for this game, else those of the installed site price pack, else the
+    three houses of the region's Normal realm."""
+    if not forever_characters(game):
+        return set()
+    for found in (set(remembered), _pack_scopes(game)):
+        found = {scope for scope in found if ffscan.site_scope(scope) == scope}
+        if found:
+            return found
+    region = _region(game)
+    return {f"{region} Normal-{side}" for side in ("Alliance", "Horde", "Neutral")} if region else set()
+
+
 def forever_scopes(game: pathlib.Path) -> set[str]:
     """Discover the player's WoW Forever auction houses across accounts of this installation.
 
