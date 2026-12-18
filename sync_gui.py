@@ -2139,7 +2139,8 @@ class SyncWindow:
                 if not self.core.saved_variable_files(game):
                     self.core.log('No saved Forever Flip scan yet. Make a full scan in game, then /reload.')
                 try:
-                    count = session.sync(force=force)
+                    count = session.sync(force=force,
+                                         progress=lambda message: self.events.put(('sync_progress', message)))
                 finally:
                     self.events.put(('community', self.core.community_report(session.state)))
                 self.events.put(('synced', count))
@@ -2296,6 +2297,10 @@ class SyncWindow:
                 self.status.set('Could not finish — will try again' if self.auto.get() else 'Could not finish — press Sync now')
                 self.tone('error')
                 self.core.log(value)
+        elif kind == 'sync_progress':
+            if self.busy:
+                self.status.set(value)
+                self.tone('busy')
         return False
 
     def poll(self):

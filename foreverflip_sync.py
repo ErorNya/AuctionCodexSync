@@ -689,7 +689,8 @@ def describe(exc: BaseException) -> str:
 
 
 def run_once(game: pathlib.Path, repo: str, state: dict, token: str | None, upload: bool,
-             paths=None, download=True, checkpoint=None, config=None) -> int | None:
+             paths=None, download=True, checkpoint=None, config=None, progress=None) -> int | None:
+    progress = progress or (lambda _message: None)
     if not community_market(game):
         if not state.get("other_game"):
             log("Community prices are not shared for this client (only WoW Forever and Retail with a "
@@ -699,6 +700,7 @@ def run_once(game: pathlib.Path, repo: str, state: dict, token: str | None, uplo
     errors = []
     if upload:
         if token:
+            progress("Uploading scans and journal entries…")
             hub = GitHub(repo, token)
             try:
                 follow_uploads(hub, state)
@@ -712,6 +714,7 @@ def run_once(game: pathlib.Path, repo: str, state: dict, token: str | None, uplo
     count = None
     exchange = state.setdefault("exchange", {})
     if download:
+        progress("Downloading community scans…")
         report = {}
         if config is not None and str(game) not in LATEST:
             # The update check runs beside the first download (the window starts both): without its
@@ -961,7 +964,7 @@ class SyncSession:
         return now >= self.retry_at and (self.fingerprint() != self.last_seen or now >= self.next_download
                                         or bool(self.state.get("pending")) and now >= self.next_follow)
 
-    def sync(self, force=False):
+    def sync(self, force=False, progress=None):
         before = self.fingerprint()
         # A roster change or removed account refreshes prices. Only changed saves can add scans.
         changed = [pathlib.Path(path) for path, stamp in before.items()
@@ -972,7 +975,8 @@ class SyncSession:
             upload = self.upload and not self.download_only
             count = run_once(self.game, self.repo, self.state, self.token if upload else None, upload,
                              paths=None if force else changed, download=download,
-                             checkpoint=lambda: save_json(self.state_path, self.state), config=self.config)
+                             checkpoint=lambda: save_json(self.state_path, self.state), config=self.config,
+                             progress=progress)
         except (HTTPException, OSError, ValueError, SyncError):
             # 30 s, then twice as long each time: GitHub down or over its limit is not asked every
             # half minute for hours.
