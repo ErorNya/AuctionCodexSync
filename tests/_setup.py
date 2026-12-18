@@ -21,6 +21,9 @@ def find_addon():
 
 
 ADDON = find_addon()
+# The addon's release tools read the version names from Sync (its tools/version_names.py): they read
+# them from this checkout, wherever the addon sits.
+os.environ['FF_SYNC'] = str(ROOT)
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 if str(ADDON / 'tests') not in sys.path:
