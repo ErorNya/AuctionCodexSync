@@ -8,13 +8,7 @@ import unittest
 
 from test_addon import runtime
 from test_sync import RAW, ffscan, saved_variables
-
-TIP = """
-    tooltipLines = {}
-    GameTooltip:AddLine('Linen Cloth from the game')
-    GameTooltip.itemLink = link(10)
-    for _, fn in ipairs(tooltipCalls) do fn(GameTooltip) end
-    return table.concat(tooltipLines, ' ## ')"""
+from test_stale_tooltip import TIP
 
 
 def clean(text):

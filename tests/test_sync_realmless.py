@@ -4,17 +4,7 @@ import unittest
 __import__('_setup')  # this repository and the addon's test helpers on the path
 import ffscan
 from test_addon import run
-
-REALMLESS = """
-GetRealmName = function() return '' end
-GetNormalizedRealmName = function() return '' end
-GetCurrentRegionName = function() return 'EU' end
-Enum.GameRule = { PvPRuleset = 1, RPRuleset = 2 }
-C_GameRules = { IsGameRuleActive = function() return false end }
-local F = ForeverFlip
-local E, db = F.Engine, F.db
-db.realmName = nil
-"""
+from test_realmless import REALMLESS
 
 
 class RealmlessScanTests(unittest.TestCase):

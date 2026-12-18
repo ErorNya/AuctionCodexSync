@@ -1,5 +1,5 @@
-"""Fixes from the full review of Sync: the aggregator keeps going without an archive file, the
-upload replies say what happened, gists are deleted in the end, and one copy runs at a time."""
+"""The aggregator keeps going without an archive file, the upload replies say what happened,
+gists are deleted in the end, and one copy of Sync runs at a time."""
 
 __import__('_setup')  # this repository and the addon's test helpers on the path
 import argparse
