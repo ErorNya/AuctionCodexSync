@@ -580,7 +580,7 @@ class Exchange(unittest.TestCase):
         with self.assertRaisesRegex(site_link.LinkError, "seven days"):
             fetch(prices(Alliance=140), 141 + ffscan.MAX_AGE)
         self.assertEqual(data.read_bytes(), before)
-        self.assertTrue(fetch(prices(Alliance=140))["installed"])
+        self.assertFalse(fetch(prices(Alliance=140))["installed"])
         self.assertEqual(state["site"]["price_times"], {home: 140, neutral: 125})
         self.assertEqual(state["site"]["price_counts"], {home: 1, neutral: 1})
         self.assertEqual(set(ffscan.read_price_pack(data.read_text())), {home, neutral})

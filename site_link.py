@@ -579,10 +579,10 @@ def exchange(game: pathlib.Path, folder: pathlib.Path, site: str, token: str, st
             # A faction feed can contain a companion house whose latest collector snapshot is
             # older than the copy already cached locally. Keep that newer companion instead of
             # rejecting the whole faction update, because the two houses are collected separately.
-            merged = dict(received)
-            if pack:
-                merged.update({name: row for name, row in pack.items()
-                               if name in merged and row[0] > merged[name][0]})
+            merged = dict(pack or {})
+            for name, row in received.items():
+                if name not in merged or row[0] >= merged[name][0]:
+                    merged[name] = row
             if merged != received:
                 revisions = "\nshared.revisions = {\n" in current
                 current = ffscan.price_file(
