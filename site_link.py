@@ -399,6 +399,53 @@ def read_chars(text: str) -> dict:
     return ffscan.saved_section(text, "chars")
 
 
+MODES = ("vendor", "flip", "shop", "disenchant", "reset", "transfer", "bid")
+
+
+def _context(e: dict) -> dict:
+    """The market a buy or post was made against, and how: the site reads your style from these."""
+    out = {}
+    for field in ("mkt", "low"):
+        value = e.get(field)
+        if isinstance(value, (int, float)) and not isinstance(value, bool) and 0 < value < 10 ** 12:
+            out[field] = int(value)
+    if e.get("kind") == "buy" and e.get("mode") in MODES:
+        out["mode"] = e["mode"]
+    if e.get("kind") == "post" and isinstance(e.get("hours"), (int, float)) and e["hours"] in (2, 8, 12, 24, 48):
+        out["hours"] = int(e["hours"])
+    return out
+
+
+def profiles(text: str, key: bytes) -> list[dict]:
+    """Each character's class, level, faction, professions and gold by day, under its number only.
+    Character names stay on this computer."""
+    chars = ffscan.saved_section(text, "chars")
+    gold = ffscan.saved_section(text, "gold")
+    out = []
+    for owner, char in sorted(chars.items()) if isinstance(chars, dict) else ():
+        profile = char.get("profile") if isinstance(char, dict) else None
+        if not isinstance(owner, str) or not isinstance(profile, dict):
+            continue
+        home = char.get("homeScope")
+        scope = site_scope(home) if isinstance(home, str) else None
+        profs = []
+        for p in profile.get("profs") or []:
+            values = [p.get(k) for k in ("line", "rank", "max")] if isinstance(p, dict) else []
+            if values and all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in values[:2]):
+                profs.append({"line": int(values[0]), "rank": int(values[1]),
+                              "max": int(values[2]) if isinstance(values[2], (int, float)) else None})
+        days = gold.get(owner) if isinstance(gold, dict) else None
+        money = {str(int(d)): int(c) for d, c in (days.items() if isinstance(days, dict) else ())
+                 if isinstance(d, (int, float)) and isinstance(c, (int, float)) and 0 <= c < 10 ** 13}
+        row = {"char": char_id(key, owner), "scope": scope, "at": int(profile.get("at") or 0),
+               "class": profile.get("class") if isinstance(profile.get("class"), str) else None,
+               "level": int(profile["level"]) if isinstance(profile.get("level"), (int, float)) else None,
+               "faction": profile.get("faction") if isinstance(profile.get("faction"), str) else None,
+               "profs": profs[:8], "gold": dict(sorted(money.items())[-60:])}
+        out.append(row)
+    return out
+
+
 def journal_entries(chars: dict, key: bytes, sent: dict) -> tuple[list[dict], dict]:
     """Return upload rows and a per-character cursor. Only infer a missing house when unambiguous."""
     rows, newest = [], dict(sent)
@@ -430,6 +477,7 @@ def journal_entries(chars: dict, key: bytes, sent: dict) -> tuple[list[dict], di
             row["occurrence"] = occurrences[identity]
             if isinstance(e.get("plan"), (int, float)):
                 row["plan"] = int(e["plan"])
+            row.update(_context(e))
             rows.append(row)
             newest[owner] = max(newest.get(owner, 0), int(at))
     return rows, newest
@@ -482,6 +530,27 @@ def listing_snapshots(chars, key, now):
                 if closed - active:
                     packet["removed"] = sorted(closed - active, key=lambda n: (-removed.get(str(n), 0), n))[:5000]
             yield packet
+
+
+def _send_profiles(site, token, agent, link, path, key) -> None:
+    """Characters go up when they change. A site without the profile route is left alone."""
+    try:
+        rows = profiles(path.read_text(encoding="utf-8", errors="replace"), key)
+    except (OSError, ffscan.LuaError):
+        return
+    if not rows:
+        return
+    stamp = hashlib.sha256(json.dumps(rows, sort_keys=True).encode("utf-8")).hexdigest()[:16]
+    seen = link.setdefault("profiles", {})
+    if seen.get(str(path)) == stamp:
+        return
+    try:
+        _call(site, "/api/sync/profile", {"characters": rows}, token=token, agent=agent, timeout=60)
+    except LinkError as exc:
+        if "answered 404" in str(exc):
+            return
+        raise
+    seen[str(path)] = stamp
 
 
 # One pass
@@ -702,6 +771,7 @@ def exchange(game: pathlib.Path, folder: pathlib.Path, site: str, token: str, st
                 sent[owner] = max(sent.get(owner, 0), at)
             sent_total += len(rows)
             link.setdefault("read", {})[str(path)] = [*mark, JOURNAL_VERSION]
+            _send_profiles(site, token, agent, link, path, key)
         if listings_due:
             for snapshot in listing_snapshots(chars, key, now):
                 ack = _call(site, "/api/sync/listings", snapshot, token=token, agent=agent, timeout=120)
