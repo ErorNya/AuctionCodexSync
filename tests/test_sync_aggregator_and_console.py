@@ -4,7 +4,6 @@ gists are deleted in the end, and one copy of Sync runs at a time."""
 __import__('_setup')  # this repository and the addon's test helpers on the path
 import argparse
 import pathlib
-import tempfile
 import time
 import unittest
 import urllib.error
@@ -17,11 +16,8 @@ from test_sync import FakeHub, make_scan, market
 
 class AggregatorTests(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.data = pathlib.Path(self.tmp.name)
-        (self.data / 'registry').mkdir()
-        (self.data / 'registry' / 'uploaders.json').write_text('{"trusted": ["Owner"], "banned": []}')
-        self.now = int(time.time())
+        from _setup import temporary_data_folder
+        self.tmp, self.data, self.now = temporary_data_folder()
 
     def tearDown(self):
         self.tmp.cleanup()

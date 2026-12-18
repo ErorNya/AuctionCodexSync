@@ -2156,6 +2156,148 @@ class SyncWindow:
         self.output.see('end')
         self.output.configure(state='disabled')
 
+    def _handle_poll_event(self, kind, value):
+        """Apply one queued worker event without coupling event handling to poll timing."""
+        if kind == 'tray':
+            if value == 'open':
+                self.show_window()
+            elif value == 'sync':
+                self.start_sync(force=True)
+            elif value == 'discord':
+                self.open_discord()
+            elif value == 'quit':
+                self.quitting = True
+                self.tray.hide()
+                self.root.deiconify()
+                self.close()
+            return True
+        if kind == 'game':
+            self.set_busy(False)
+            self.select_game(value)
+        elif kind == 'setup':
+            self.set_busy(False)
+            self.status.set(str(value))
+            self.tone('warn')
+            self.candidates = []
+            self.picker.set('Choose the game folder…')
+            self.path_text.set('')
+            self.addon_text.set('Waiting for the game folder')
+            if isinstance(value, (AmbiguousGame, MovedGame)):
+                self.candidates = [str(p) for p in value.candidates]
+                self.picker.set('Choose an installation…')
+                self.path_text.set('1 installation found' if len(self.candidates) == 1
+                                   else f'{len(self.candidates)} installations found')
+        elif kind in ('addon', 'addon_error'):
+            self.updating = False
+            self.picker.state(['disabled'] if self.busy else ['!disabled'])
+            if kind == 'addon':
+                self.show_addon(value)
+            else:
+                self.addon_text.set('Could not check for updates')
+                self.core.log(f'Addon update: {value}.')
+                self.refresh_update_button()
+        elif kind == 'community':
+            self.report = value
+            self.request_layout()
+        elif kind == 'helper':
+            self.helper_running = False
+            self.show_helper(value)
+        elif kind == 'helper_progress':
+            done, total = value
+            if total:
+                self.helper_text.set(f'Downloading… {100 * done // total}%')
+        elif kind == 'helper_done':
+            self.helper_running, self.helper_release = False, None
+            self.helper_link.pack_forget()
+            self.helper_text.set(f'{addon_update.sync_brand(value["version"])} downloaded — restart the app to use it')
+            self.core.log(f'Forever Flip Sync {addon_update.sync_brand(value["version"])} was downloaded and matches its published SHA-256. '
+                          'It runs from the next start; your settings stay as they are.')
+        elif kind == 'helper_error':
+            self.helper_running = False
+            if self.helper_release:
+                self.helper_link.configure(text='Download')
+                self.helper_text.set(f'{addon_update.sync_brand(self.helper_release["version"])} available'
+                                     + (' (download cancelled)' if value == 'cancelled' else ' (download failed)'))
+            else:
+                self.helper_text.set('Could not check for updates')
+            if value != 'cancelled':
+                self.core.log(f'Forever Flip Sync update: {value}.')
+        elif kind == 'account':
+            self.account = value
+            self.refresh_share_state()
+        elif kind == 'login_code':
+            if not self.login_running or self.login_cancel or self.closing:
+                return True
+            code, url = value['user_code'], value['verification_uri']
+            self.refresh_share_state()
+            self.code_box.present(code)
+            self.account_text.set('Waiting for your approval on GitHub…')
+            self.core.log(f'Enter the GitHub code shown in Data sources at {url} and approve.')
+            webbrowser.open(url)
+        elif kind == 'signed_in':
+            self.account, self.session = (value, 'helper'), None
+            self.core.log(f'Signed in to GitHub as {value}. Your scans are shared from now on.')
+            if not self.args.download_only and not self.share.get():
+                self.share.set(True)
+                self.options_changed()
+            self.login_finished()
+        elif kind == 'site_code':
+            if not self.site_running or self.site_cancel or self.closing:
+                return True
+            code, url = value['user_code'], value['verification_uri']
+            self.site_code_box.present(code)
+            self.site_text.set('Waiting for approval on the site…')
+            self.core.log('Sign in to the Forever Flip site and enter the code shown in Data sources.')
+            webbrowser.open(url)
+        elif kind in ('site_left', 'site_leave_error'):
+            self.set_busy(False)
+            self.price_result.set('')
+            self.refresh_site_state()
+            self.status.set(value)
+            self.tone('ok' if kind == 'site_left' else 'error')
+            self.core.log(value)
+        elif kind == 'site_done':
+            self.site_running = False
+            self.site_code_box.clear()
+            self.site_button.state(['disabled'] if self.busy else ['!disabled'])
+            self.core.log(value)
+            self.refresh_site_state()
+            if 'Linked' in value:
+                self.start_sync(force=True)
+        elif kind == 'login_error':
+            self.core.log(f'Not signed in: {value}.')
+            self.login_finished()
+        elif kind in ('prices_done', 'prices_error'):
+            self.set_busy(False)
+            self.refresh_site_state()
+            self.price_result.set(value)
+            self.status.set('Site prices ready' if kind == 'prices_done' else 'Site price error')
+            self.tone('ok' if kind == 'prices_done' else 'error')
+            self.core.log(f'Site prices: {value}')
+        elif kind in ('synced', 'error'):
+            self.set_busy(False)
+            self.refresh_site_state()
+            self.price_result.set('')
+            if kind == 'synced':
+                if value is not None:  # an upload follow-up does not check the community index
+                    scans = f'{value:,} {"scan" if value == 1 else "scans"}' if value else 'No scans yet'
+                    self.last_sync.set(scans + ' · checked ' + time.strftime('%H:%M'))
+                self.status.set('Up to date')
+                self.tone('ok')
+                if self.site_linked and self.report.get('website_notice'):
+                    self.status.set('Website prices unavailable')
+                    self.tone('warn')
+                elif self.share.get() and self.account is None:
+                    self.status.set('Sign in to GitHub to share your scans')
+                    self.tone('warn')
+                if not self.auto.get():
+                    self.status.set(self.status.get()+' · automatic sync paused')
+            else:
+                self.status.set('Could not finish — will try again' if self.auto.get() else 'Could not finish — press Sync now')
+                self.tone('error')
+                self.core.log(value)
+        return False
+
     def poll(self):
         # The next look is arranged first: an error while showing an answer once ended the polling,
         # and the window stood still until it was closed.
@@ -2172,146 +2314,13 @@ class SyncWindow:
             if kind != 'log' and log_lines:
                 self.flush_log(log_lines)  # in order with what the other events show
                 log_lines = []
-            if kind == 'tray':
-                if value == 'open':
-                    self.show_window()
-                elif value == 'sync':
-                    self.start_sync(force=True)
-                elif value == 'discord':
-                    self.open_discord()
-                elif value == 'quit':
-                    self.quitting = True
-                    self.tray.hide()
-                    self.root.deiconify()
-                    self.close()
-                continue
             if kind == 'log':
                 log_lines.append(str(value))
-            elif kind == 'game':
-                self.set_busy(False)
-                self.select_game(value)
-            elif kind == 'setup':
-                self.set_busy(False)
-                self.status.set(str(value))
-                self.tone('warn')
-                self.candidates = []
-                self.picker.set('Choose the game folder…')
-                self.path_text.set('')
-                self.addon_text.set('Waiting for the game folder')
-                if isinstance(value, (AmbiguousGame, MovedGame)):
-                    self.candidates = [str(p) for p in value.candidates]
-                    self.picker.set('Choose an installation…')
-                    self.path_text.set('1 installation found' if len(self.candidates) == 1
-                                       else f'{len(self.candidates)} installations found')
-            elif kind in ('addon', 'addon_error'):
-                self.updating = False
-                self.picker.state(['disabled'] if self.busy else ['!disabled'])
-                if kind == 'addon':
-                    self.show_addon(value)
-                else:
-                    self.addon_text.set('Could not check for updates')
-                    self.core.log(f'Addon update: {value}.')
-                    self.refresh_update_button()
-            elif kind == 'community':
-                self.report = value
-                self.request_layout()
-            elif kind == 'helper':
-                self.helper_running = False
-                self.show_helper(value)
-            elif kind == 'helper_progress':
-                done, total = value
-                if total:
-                    self.helper_text.set(f'Downloading… {100 * done // total}%')
-            elif kind == 'helper_done':
-                self.helper_running, self.helper_release = False, None
-                self.helper_link.pack_forget()
-                self.helper_text.set(f'{addon_update.sync_brand(value["version"])} downloaded — restart the app to use it')
-                self.core.log(f'Forever Flip Sync {addon_update.sync_brand(value["version"])} was downloaded and matches its published SHA-256. '
-                              'It runs from the next start; your settings stay as they are.')
-            elif kind == 'helper_error':
-                self.helper_running = False
-                if self.helper_release:
-                    self.helper_link.configure(text='Download')
-                    self.helper_text.set(f'{addon_update.sync_brand(self.helper_release["version"])} available'
-                                         + (' (download cancelled)' if value == 'cancelled' else ' (download failed)'))
-                else:
-                    self.helper_text.set('Could not check for updates')
-                if value != 'cancelled':
-                    self.core.log(f'Forever Flip Sync update: {value}.')
-            elif kind == 'account':
-                self.account = value
-                self.refresh_share_state()
-            elif kind == 'login_code':
-                if not self.login_running or self.login_cancel or self.closing:
+            else:
+                # Keep poll usable with the lightweight state objects used by the
+                # headless tests and by tray callbacks during startup.
+                if SyncWindow._handle_poll_event(self, kind, value):
                     continue
-                code, url = value['user_code'], value['verification_uri']
-                self.refresh_share_state()
-                self.code_box.present(code)
-                self.account_text.set('Waiting for your approval on GitHub…')
-                self.core.log(f'Enter the GitHub code shown in Data sources at {url} and approve.')
-                webbrowser.open(url)
-            elif kind == 'signed_in':
-                self.account, self.session = (value, 'helper'), None
-                self.core.log(f'Signed in to GitHub as {value}. Your scans are shared from now on.')
-                if not self.args.download_only and not self.share.get():
-                    self.share.set(True)
-                    self.options_changed()
-                self.login_finished()
-            elif kind == 'site_code':
-                if not self.site_running or self.site_cancel or self.closing:
-                    continue
-                code, url = value['user_code'], value['verification_uri']
-                self.site_code_box.present(code)
-                self.site_text.set('Waiting for approval on the site…')
-                self.core.log('Sign in to the Forever Flip site and enter the code shown in Data sources.')
-                webbrowser.open(url)
-            elif kind in ('site_left', 'site_leave_error'):
-                self.set_busy(False)
-                self.price_result.set('')
-                self.refresh_site_state()
-                self.status.set(value)
-                self.tone('ok' if kind == 'site_left' else 'error')
-                self.core.log(value)
-            elif kind == 'site_done':
-                self.site_running = False
-                self.site_code_box.clear()
-                self.site_button.state(['disabled'] if self.busy else ['!disabled'])
-                self.core.log(value)
-                self.refresh_site_state()
-                if 'Linked' in value:
-                    self.start_sync(force=True)
-            elif kind == 'login_error':
-                self.core.log(f'Not signed in: {value}.')
-                self.login_finished()
-            elif kind in ('prices_done', 'prices_error'):
-                self.set_busy(False)
-                self.refresh_site_state()
-                self.price_result.set(value)
-                self.status.set('Site prices ready' if kind == 'prices_done' else 'Site price error')
-                self.tone('ok' if kind == 'prices_done' else 'error')
-                self.core.log(f'Site prices: {value}')
-            elif kind in ('synced', 'error'):
-                self.set_busy(False)
-                self.refresh_site_state()
-                self.price_result.set('')
-                if kind == 'synced':
-                    if value is not None:  # an upload follow-up does not check the community index
-                        scans = f'{value:,} {"scan" if value == 1 else "scans"}' if value else 'No scans yet'
-                        self.last_sync.set(scans + ' · checked ' + time.strftime('%H:%M'))
-                    self.status.set('Up to date')
-                    self.tone('ok')
-                    if self.site_linked and self.report.get('website_notice'):
-                        self.status.set('Website prices unavailable')
-                        self.tone('warn')
-                    elif self.share.get() and self.account is None:
-                        self.status.set('Sign in to GitHub to share your scans')
-                        self.tone('warn')
-                    if not self.auto.get():
-                        self.status.set(self.status.get()+' · automatic sync paused')
-                else:
-                    self.status.set('Could not finish — will try again' if self.auto.get() else 'Could not finish — press Sync now')
-                    self.tone('error')
-                    self.core.log(value)
         if log_lines:
             self.flush_log(log_lines)
         if not self.updating and not self.closing and self.game and time.monotonic() >= self.next_update:

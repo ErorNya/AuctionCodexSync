@@ -126,7 +126,8 @@ def token_source(config: dict) -> tuple[str | None, str | None]:
         return config["token"], "config"
     for gh in ("gh", r"C:\Program Files\GitHub CLI\gh.exe"):
         try:
-            out = subprocess.run([gh, "auth", "token"], capture_output=True, text=True, timeout=20,
+            out = subprocess.run([gh, "auth", "token"], capture_output=True, text=True,
+                                 encoding="utf-8", errors="replace", timeout=20,
                                  creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
         except (OSError, subprocess.SubprocessError):
             continue

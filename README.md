@@ -2,11 +2,11 @@
 
 [GNU GPL version 3 only](LICENSE) · [Earlier MIT and third-party terms](THIRD_PARTY_NOTICES.md)
 
-**Testing 0xADb with Forever Flip 0x36b** (both 3.6.0-beta.1). Close the game and exit
+**Testing 0xADb2 with Forever Flip 0x36b2** (both 3.6.0-beta.2). Close the game and exit
 Sync from the tray. Back up the addon folders, saved variables and Sync profile before
 replacing the executable. Use only one copy of Sync. Check the selected game folder,
 update channel and sharing choices before the first sync. Start the game afresh and
-confirm 0x36b with `/ff diag`. To test the private journal, link a test account and
+confirm 0x36b2 with `/ff diag`. To test the private journal, link a test account and
 verify that two passes over the same save show the same totals.
 
 **Upgrading from ForeverFlip 3.5.0-beta.1?** In Sync, enable **Beta versions**, update the

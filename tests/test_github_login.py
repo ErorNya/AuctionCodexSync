@@ -159,15 +159,12 @@ class WindowTests(unittest.TestCase):
             self.skipTest(f'Tk is not available: {error}')
         self.root.withdraw()
         self.addCleanup(self.root.destroy)
-        import argparse
         import sync_gui
         self.gui = sync_gui
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
-        args = argparse.Namespace(paused=True, download_only=False, upload=False, game=None, repo=None)
-        with patch.object(sync_gui.SyncWindow, 'discover'), patch.object(sync_gui.SyncWindow, 'check_account'):
-            self.window = sync_gui.SyncWindow(self.root, args, {'client_id': 'client'}, pathlib.Path(self.tmp.name),
-                                              helper)
+        from _setup import make_test_window
+        self.window = make_test_window(self.root, self.tmp.name, helper, {'client_id': 'client'})
         self.window.set_busy(False)
 
     def pump(self):

@@ -230,13 +230,10 @@ class WindowTests(unittest.TestCase):
             self.skipTest(f'Tk is not available: {error}')
         self.root.withdraw()
         self.addCleanup(self.root.destroy)
-        import argparse
-        import sync_gui
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
-        args = argparse.Namespace(paused=True, download_only=False, upload=False, game=None, repo=None)
-        with patch.object(sync_gui.SyncWindow, 'discover'), patch.object(sync_gui.SyncWindow, 'check_account'):
-            self.window = sync_gui.SyncWindow(self.root, args, {}, pathlib.Path(self.tmp.name), helper)
+        from _setup import make_test_window
+        self.window = make_test_window(self.root, self.tmp.name, helper)
 
     def test_the_addon_line_tells_the_state(self):
         w = self.window

@@ -11,7 +11,6 @@ import io
 import json
 import pathlib
 import tempfile
-import time
 import unittest
 from unittest.mock import patch
 
@@ -49,11 +48,8 @@ class Answer(io.BytesIO):
 
 class PipelineTests(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.data = pathlib.Path(self.tmp.name)
-        (self.data / 'registry').mkdir()
-        (self.data / 'registry' / 'uploaders.json').write_text('{"trusted": ["Owner"], "banned": []}')
-        self.now = int(time.time())
+        from _setup import temporary_data_folder
+        self.tmp, self.data, self.now = temporary_data_folder()
 
     def tearDown(self):
         self.tmp.cleanup()
