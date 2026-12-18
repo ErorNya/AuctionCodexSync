@@ -40,9 +40,14 @@ ASSETS = theme.ASSETS
 
 C = theme.Palette()  # the colours of the current theme: C.panel, C.text, ...
 DISCORD = 'https://discord.gg/6MqMFwWHwx'  # the addon's community
-# Website actions are temporarily unavailable while their replacement UI is prepared. Keep this
-# switch central so busy-state and token refreshes cannot accidentally re-enable them.
-WEBSITE_CONTROLS_ENABLED = False
+# Website actions are temporarily unavailable to players while their replacement UI is prepared.
+# Keep this switch central so busy-state and token refreshes cannot accidentally re-enable them.
+# FF_WEBSITE_CONTROLS=1 turns them on for the maintainer, who signs in and gets site prices meanwhile.
+def website_controls(environ=os.environ):
+    return environ.get('FF_WEBSITE_CONTROLS') == '1'
+
+
+WEBSITE_CONTROLS_ENABLED = website_controls()
 PRODUCT = 'Forever Flip Sync'
 WINDOW_WIDTH = 780  # DIPs: one column of sections, as compact as the content allows
 ACTION_WIDTH = 138  # DIPs, shared by the primary action and each section's right column

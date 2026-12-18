@@ -205,6 +205,13 @@ class TrayWindowTests(ReadyWindow):
         self.assertFalse(alive(self.root), 'it closes instead of hiding with nothing to bring it back')
 
 
+class WebsiteSwitchTests(unittest.TestCase):
+    def test_only_the_maintainers_variable_shows_the_website_controls(self):
+        self.assertTrue(sync_gui.website_controls({'FF_WEBSITE_CONTROLS': '1'}))
+        for environ in ({}, {'FF_WEBSITE_CONTROLS': '0'}, {'FF_WEBSITE_CONTROLS': 'yes'}):
+            self.assertFalse(sync_gui.website_controls(environ), environ)
+
+
 class WebsiteWindowTests(ReadyWindow):
     def setUp(self):
         self.enterContext(patch.object(sync_gui, 'WEBSITE_CONTROLS_ENABLED', True))

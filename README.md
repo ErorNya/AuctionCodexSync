@@ -158,7 +158,8 @@ In Windows Explorer, open Properties and select Details to see the release versi
 and Sync name under Product version. A beta also carries the Windows prerelease flag.
 
 Sync reads `FF_GITHUB_TOKEN`, `FF_GAME`, `FF_SITE` and `FF_SYNC_THEME` (`dark` or `light`) from the
-environment. Earlier variable names still work as fallbacks.
+environment. Earlier variable names still work as fallbacks. `FF_WEBSITE_CONTROLS=1` shows the
+website sign-in and site prices, which players see as Coming Soon for now.
 
 Do not tag or release from here: `python tools/devflow.py release` in the addon writes the version into
 `foreverflip_sync.py`, commits and tags both repositories, and pushes this one first.
