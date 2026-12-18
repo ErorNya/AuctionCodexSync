@@ -11,7 +11,7 @@ verify that two passes over the same save show the same totals.
 
 **Upgrading from ForeverFlip 3.5.0-beta.1?** In Sync, enable **Beta versions**, update the
 addon and restart WoW so it
-loads the new Classic files. A local build with the same version number needs a
+loads the current addon files. A local build with the same version number needs a
 manual replacement, since the updater only offers newer releases.
 
 The Windows helper that runs next to the game for the [Forever Flip](https://github.com/ErorNya/ForeverFlip)
@@ -24,7 +24,7 @@ access, so this program does the network part:
   [data repository](https://github.com/ErorNya/ForeverFlip-Data).
 - **GitHub downloads.** Sync writes community scan summaries for your realms into the
   `ForeverFlip_Shared` addon. No GitHub account is needed to download them.
-- **Site prices.** For prices and history alone, choose **Auction prices → Get site prices** or run
+- **Site prices.** The download button currently shows **Coming Soon**. Linked accounts can run
   `ForeverFlipSync.exe --site-prices`. Sync downloads the official website pack for each detected market,
   validates its size, scope, timestamp and digest, merges neutral data separately and writes
   `ForeverFlip_Official` atomically. Restart WoW after the first installation, then use `/reload`
@@ -41,10 +41,10 @@ access, so this program does the network part:
   neutral prices from either faction's pack and requests missing or stale prices separately.
   The next automatic check also detects changes to character folders without uploading an
   unchanged scan again. With no identified market, Sync leaves installed data alone.
-- **Linked site account.** Choose **Data sources → Website → Sign in**. Sync copies the
-  eight-letter code when it opens your browser. Use **Copy code** beside it to copy it again.
-  Paste it into **Code from Sync** on the website and choose **Link** to receive plans and official
-  price packs, and upload your private journal. Overlapping packs keep the latest scan and its
+- **Linked site account.** Website sign-in controls are temporarily unavailable and are shown as
+  **Coming Soon** in the Sync window.
+  Existing linked accounts can still receive plans and official price packs and upload their private
+  journal. Overlapping packs keep the latest scan and its
   matching hourly sales for each house, including the neutral house.
   Journal entries use their recorded auction house. A missing house can be inferred only when
   the character's saved journal names one supported house and no others. Ambiguous mail and
@@ -74,9 +74,8 @@ access, so this program does the network part:
 
 Select your installation under **Game** and choose **Sync now** for a pass across both sources.
 **Settings** controls automatic sync, closing to the tray and starting with Windows.
-Turn on **Classic appearance** for the original blue-and-white layout. Sync remembers your
-choice. Turn it off to follow the Windows light or dark theme again. You can switch during
-a sync or sign-in without interrupting either.
+Sync now uses the current light or dark design. Older saved Classic appearance values are
+ignored, so they cannot bring back the removed layout.
 
 If a saved installation moves, the game picker offers detected clients of the same type.
 Choose the new folder before syncing. Sync never switches from Forever to Retail on its own.
@@ -117,7 +116,7 @@ working. The site address is unchanged.
 | `github_login.py` | GitHub device-flow sign-in, token kept encrypted for the Windows user |
 | `profiles.py`, `autostart.py`, `single_instance.py` | Several game copies, start with Windows, one running copy |
 | `aggregate.py` | The aggregator, run by the data repository's workflow |
-| `assets/` | The design system "Quiet Terminal 2.0", `theme/` tokens, `icons/` SVG, `app/` and `tray/` icons, `textures/`, `app-icon.ico` and the optional `classic/` PNGs |
+| `assets/` | The design system "Quiet Terminal 2.0", `theme/` tokens, `icons/` SVG, `app/` and `tray/` icons, `textures/` and `app-icon.ico` |
 | `tools/build_sync_helper.py` | Builds `ForeverFlipSync.exe` with PyInstaller and self-tests the frozen build |
 | `tools/sign_sync_helper.py` | Signs a copy or verifies a remotely signed release on Windows |
 

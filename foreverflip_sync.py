@@ -57,6 +57,7 @@ import site_link  # noqa: E402
 import addon_update  # noqa: E402
 import profiles  # noqa: E402
 import self_update  # noqa: E402
+import single_instance  # noqa: E402
 
 # The release this helper ships with; `devflow.py release` writes it with the addon's version.
 VERSION = "3.6.0-beta.1"
@@ -313,18 +314,20 @@ def upload_new_scans(game: pathlib.Path, hub: GitHub, state: dict, paths=None, c
         gist = hub.create_gist(f"Forever Flip scan of {scan.scope}, {when}", parts)
         try:
             issue = hub.create_issue(f"Scan upload: {scan.scope} {scan.at}", issue_body(scan, digest, gist["id"], client))
-        except (HTTPException, OSError):
+            number = issue["number"]
+        except BaseException:
+            # Any failure, not only a network one: an answer without an issue number left the gist.
             try:
                 hub.delete_gist(gist["id"])
             except (HTTPException, OSError):
-                pass
+                state.setdefault("gists_to_delete", []).append(gist["id"])
             raise
-        state.setdefault("pending", []).append({"issue": issue["number"], "gist": gist["id"], "scan": ident})
+        state.setdefault("pending", []).append({"issue": number, "gist": gist["id"], "scan": ident})
         mark_uploaded(state, ident)
         if checkpoint:
             checkpoint()
         log(f"Shared the scan of {scan.scope} from {when}: {len(scan.rows)} auctions, "
-            f"{len(packed) // 1024} KB (issue #{issue['number']}).")
+            f"{len(packed) // 1024} KB (issue #{number}).")
 
 
 def upload_outcome(answer: str) -> str:
@@ -333,11 +336,49 @@ def upload_outcome(answer: str) -> str:
     text = answer.lower()
     if "refused" in text:
         return "refused"
-    if "published in the community prices now" in text:
+    if "published in the community prices now" in text or "in the community prices already" in text:
         return "published"
-    if "as soon as" in text or "confirm" in text:
+    if "as soon as" in text:
+        return "waiting"
+    # "Current status: confirmed." (an aggregator without a text for it) was read as waiting.
+    if "status: confirmed" in text:
+        return "published"
+    if "confirm" in text:
         return "waiting"
     return "closed"
+
+
+def refused_upload(state: dict) -> str | None:
+    """Why the player's newest upload was refused, or None when it was not. A player whose
+    uploads the data repository refuses (a GitHub account younger than 7 days, among others) took
+    the zero they download for a broken helper (issue #14 of the addon)."""
+    results = state.get("results") or {}
+    newest = max(results.values(), key=lambda r: r.get("at", 0), default=None)
+    if not newest or newest.get("outcome") != "refused":
+        return None
+    answer = newest.get("answer", "").replace("❌", "").strip()
+    for lead in ("The scan was refused:", "Refused:"):
+        if answer.startswith(lead):
+            answer = answer[len(lead):].strip()
+    return f"your last upload was refused ({answer.rstrip('.')})" if answer else "your last upload was refused"
+
+
+def zero_reasons(report: dict, state: dict) -> list[str]:
+    """Why a download brought no scans, in short words for the log and the window."""
+    reasons = []
+    for info in report.values():
+        reason = info.get("reason") if isinstance(info, dict) else None
+        if reason:
+            short = SHORT_REASONS.get(reason, reason)
+            if short not in reasons:
+                reasons.append(short)
+    refused = refused_upload(state)
+    if refused:
+        reasons.append(refused)
+    return reasons
+
+
+WAITING_FOR = 26 * 3600  # the data repository's 24 hours of waiting, and a run or two
 
 
 def remember_outcome(state: dict, ident: str, outcome: str, answer: str) -> None:
@@ -373,12 +414,28 @@ def follow_uploads(hub: GitHub, state: dict) -> None:
             continue
         log(f"Scan {item['scan']}: {answer}")
         remember_outcome(state, item["scan"], upload_outcome(answer), answer)
+        if item.get("gist"):
+            state.setdefault("gists_to_delete", []).append(item["gist"])
+    state["pending"] = waiting
+    delete_gists(hub, state)
+
+
+def delete_gists(hub: GitHub, state: dict) -> None:
+    """Deletes the gists of finished uploads. One that cannot be deleted now (no connection, GitHub
+    busy) is tried again at the next pass: dropped after one failure, the scan stayed in the
+    player's account for good."""
+    left = []
+    for gist_id in dict.fromkeys(state.get("gists_to_delete") or []):
         try:
-            hub.delete_gist(item["gist"])
+            hub.delete_gist(gist_id)
         except (HTTPException, OSError) as exc:
             if not (isinstance(exc, urllib.error.HTTPError) and exc.code == 404):
-                log(f"Could not delete the gist of {item['scan']} ({describe(exc)}); delete it on GitHub if it stays.")
-    state["pending"] = waiting
+                left.append(gist_id)
+                log(f"Could not delete the upload gist {gist_id} now ({describe(exc)}); it is tried again later.")
+    if left:
+        state["gists_to_delete"] = left
+    else:
+        state.pop("gists_to_delete", None)
 
 
 # Download
@@ -643,7 +700,20 @@ def run_once(game: pathlib.Path, repo: str, state: dict, token: str | None, uplo
                 pass
         try:
             count = download_shared(game, repo, state.get("uploaded", []), report=report)
-            log(f"Community data: {count} scans ready. In game, use /reload to read updated prices.")
+            if count == 0:
+                # The index can be reachable while a market still has no trustworthy prices. Keep
+                # that reason beside the zero count so the Sync log does not look like a Wine or
+                # network failure. The detailed market text is the same one shown in Prices.
+                reasons = zero_reasons(report, state)
+                if reasons:
+                    exchange["download_notice"] = f"0 scans ready — {'; '.join(reasons)}"
+                    log(f"Community data: {exchange['download_notice']}. In game, use /reload to read updated prices.")
+                else:
+                    exchange.pop("download_notice", None)
+                    log("Community data: 0 scans ready. In game, use /reload to read updated prices.")
+            else:
+                exchange.pop("download_notice", None)
+                log(f"Community data: {count} scans ready. In game, use /reload to read updated prices.")
             exchange["downloaded_at"] = int(time.time())
             exchange["scopes"] = report
         except (HTTPException, OSError, ValueError) as exc:
@@ -677,6 +747,8 @@ def community_report(state: dict) -> dict:
     link = state.get("site") or {}
     markets = {}
     report = {"markets": markets}
+    if exchange.get("download_notice"):
+        report["github_notice"] = exchange["download_notice"]
     ok_at, error_at = exchange.get("ok_at"), exchange.get("error_at") or 0
     if exchange.get("error") and error_at >= (ok_at or 0):
         report["github_error"] = f"Error {_when(error_at)} · {exchange['error']}"
@@ -726,8 +798,12 @@ def community_report(state: dict) -> dict:
             said += " · yours not published yet"
         markets[scope]["scans"] = said
     results = (state.get("results") or {}).values()
+    # A waiting scan is confirmed or given up within the data repository's 24 hours; nothing tells
+    # the helper which, so an older "waiting" is no longer counted (it only ever grew).
+    now = time.time()
     counts = (("being checked", len(state.get("pending") or [])),
-              ("awaiting a second player", sum(1 for r in results if r.get("outcome") == "waiting")),
+              ("awaiting a second player", sum(1 for r in results if r.get("outcome") == "waiting"
+                                               and now - (r.get("at") or 0) <= WAITING_FOR)),
               ("refused", sum(1 for r in results if r.get("outcome") == "refused")))
     parts = [f"{n} {what}" for what, n in counts if n]
     if exchange.get("shared_at"):
@@ -742,6 +818,8 @@ def community_status(state: dict) -> list[str]:
     lines = []
     if report.get("github_error"):
         lines.append(report["github_error"])
+    elif report.get("github_notice"):
+        lines.append(report["github_notice"])
     for row in report["markets"].values():
         if row["scans"]:
             lines.append(f"{row['name']}: {row['scans']}")
@@ -895,6 +973,18 @@ class SyncSession:
             save_json(self.state_path, self.state)
 
 
+def interval(text: str) -> int:
+    """--interval: whole seconds, at least 5. 0 checked the files without a pause at full CPU, and a
+    negative one ended the run with a ValueError from time.sleep."""
+    try:
+        value = int(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError("a whole number of seconds") from None
+    if value < 5:
+        raise argparse.ArgumentTypeError("at least 5 seconds")
+    return value
+
+
 def arguments(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--game", help="Forever client, its parent installation folder, or Wow.exe")
@@ -904,7 +994,7 @@ def arguments(argv=None):
     sharing.add_argument("--download-only", action="store_true", help="download only, without sharing scans, journal entries or listings")
     sharing.add_argument("--site-prices", action="store_true", help="download site prices and history for detected WoW Forever characters, then exit")
     sharing.add_argument("--upload", action="store_true", help="enable sharing for this run")
-    parser.add_argument("--interval", type=int, default=60, help="console check interval (default 60 seconds)")
+    parser.add_argument("--interval", type=interval, default=60, help="console check interval (default 60 seconds, at least 5)")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--gui", action="store_true", help="open the desktop window")
     mode.add_argument("--console", action="store_true", help="use console mode")
@@ -995,6 +1085,24 @@ def main(argv=None) -> int:
         else:
             log(json.dumps(result))
         return 0 if result['ok'] else 1
+    window = (not (args.site_prices or args.once or args.console or args.update_addon or args.login or args.logout)
+              and (args.gui or os.name == "nt"))
+    if window or args.login or args.logout:
+        return _main(args)  # the window takes the lock itself; signing in or out writes no state
+    # A console run shares config.json and the state with the window: two copies uploaded every scan
+    # twice and wrote the same temporary files at once. Only one copy runs, as the window does.
+    instance = single_instance.Instance()
+    try:
+        if not instance.first:
+            log("Forever Flip Sync is running already (the window or the tray). Quit it first, or use "
+                "its Sync now; two copies would share one state file.")
+            return 1
+        return _main(args, instance)
+    finally:
+        instance.close()
+
+
+def _main(args, instance=None) -> int:
     folder = config_dir()
     config = load_json(folder / "config.json", {})
     if not isinstance(config, dict):
@@ -1067,6 +1175,8 @@ def main(argv=None) -> int:
                 addon_pass(game, config)
             except (addon_update.UpdateError, HTTPException, OSError, ValueError) as exc:
                 log(f"Addon update: {describe(exc)}.")
+        if instance is not None and instance.asked():
+            log("The window was asked for, but this console copy is running. Stop it to open the window.")
         try:
             if args.once or session.due():
                 session.sync(force=args.once)

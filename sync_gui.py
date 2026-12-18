@@ -3,8 +3,8 @@
 The look is the Quiet Terminal design system (assets/theme/tokens.json): a graphite (dark) or silver
 (light) window with grain, plates with cut corners, hairlines and one violet accent. The theme follows
 Windows' app mode and changes while the window is open. The widgets draw themselves on canvases from the
-palette (theme.py). The optional classic appearance uses the original blue and white card and PNG
-artwork with the same controls, account state and workers. Both modes use the same Windows tray.
+palette (theme.py). The window follows the current system theme and keeps the same controls, account
+state and workers across theme changes.
 """
 
 from __future__ import annotations
@@ -40,6 +40,9 @@ ASSETS = theme.ASSETS
 
 C = theme.Palette()  # the colours of the current theme: C.panel, C.text, ...
 DISCORD = 'https://discord.gg/6MqMFwWHwx'  # the addon's community
+# Website actions are temporarily unavailable while their replacement UI is prepared. Keep this
+# switch central so busy-state and token refreshes cannot accidentally re-enable them.
+WEBSITE_CONTROLS_ENABLED = False
 PRODUCT = 'Forever Flip Sync'
 WINDOW_WIDTH = 780  # DIPs: one column of sections, as compact as the content allows
 ACTION_WIDTH = 138  # DIPs, shared by the primary action and each section's right column
@@ -100,44 +103,14 @@ class Images:
     def icon(self, name, size, color=None):
         """The icon `name` `size` DIPs wide, in the current theme (or `color`), as a Tk image."""
         px = max(1, self.scale(size))
-        if C.classic and name == 'chevron-right':
-            return self.classic(name, px)
         key = ('icon', C.name, name, px, color)
         if key not in self.cache:
-            mode = 'light' if C.classic else C.name
-            image = svgicon.render(mode, name, px, color, self.folder) if smooth.available() else None
+            image = svgicon.render(C.name, name, px, color, self.folder) if smooth.available() else None
             self.cache[key] = smooth.ImageTk.PhotoImage(image, master=self.root) if image is not None else None
-        return self.cache[key]
-
-    def classic(self, name, width=None):
-        """Fit the original 4x masters to this DPI. Stretch only a button's flat middle."""
-        key = ('classic', name, width)
-        if key not in self.cache:
-            result = None
-            if smooth.available():
-                from PIL import Image
-                try:
-                    with Image.open(self.folder/'classic'/f'{name}.png') as source:
-                        w, h = self.scale(source.width / 4), self.scale(source.height / 4)
-                        image = source.convert('RGBA').resize((w, h), Image.LANCZOS)
-                        if width and name.startswith('button-') and width != w:
-                            cap = min(self.scale(12), width // 2, w // 2)
-                            strip = image.crop((cap, 0, cap + 1, h)).resize((width, h))
-                            strip.paste(image.crop((0, 0, cap, h)), (0, 0))
-                            strip.paste(image.crop((w - cap, 0, w, h)), (width - cap, 0))
-                            image = strip
-                        elif width and width != w:
-                            image = source.resize((width, round(width * source.height / source.width)), Image.LANCZOS)
-                        result = smooth.ImageTk.PhotoImage(image, master=self.root)
-                except (OSError, tk.TclError):
-                    pass
-            self.cache[key] = result
         return self.cache[key]
 
     def app_icon(self, size):
         """The window icon of the current theme: a PNG file of the design system."""
-        if C.classic:
-            return self.classic('app-icon', size)
         key = ('app', C.name, size)
         if key not in self.cache:
             path = self.folder/'app'/f'{C.name}-{size}.png'
@@ -220,14 +193,12 @@ def fonts(root, s):
         return -max(1, s(n))
     return {
         'wordmark': (base, px(23), 'bold'),
-        'classic_title': (base, px(21), 'bold'), 'join': (base, px(15), 'bold'),
         'product': (base, px(15), 'bold'), 'caption': (base, px(10)),
         'status': (semi, px(12)), 'heading': (base, px(13), 'bold'),
         'body': (base, px(13)), 'bold': (semi, px(13)), 'hint': (base, px(12)),
         'button': (semi, px(13)), 'switch': (base, px(13)), 'link': (semi, px(13)),
         'source': (semi, px(14)), 'column': (semi, px(12)),
         'foot': (base, px(12)), 'code': (mono, px(22), 'bold'), 'log': (mono, px(12)),
-        'strong': (base, px(13), 'bold'), 'small': (base, px(10)),
     }
 
 
@@ -338,11 +309,9 @@ class Widget:
 class RoundButton(Widget, tk.Canvas):
     """Fixed action column, with a solid accent for the main action."""
 
-    def __init__(self, master, text, command, font, scale, accent=False, bg=None, width=None, images=None,
-                 primary=False):
+    def __init__(self, master, text, command, font, scale, bg=None, width=None, primary=False):
         self.text, self.command, self.font, self.s = text, command, font, scale
         self.primary, self.fixed = primary, width
-        self.images = images
         self.hover = self.pressed = False
         tk.Canvas.__init__(self, master, bg=bg or C.panel, highlightthickness=0, bd=0, cursor='hand2', takefocus=1)
         self.bind('<Enter>', lambda _: self.set_hover(True))
@@ -386,15 +355,13 @@ class RoundButton(Widget, tk.Canvas):
 
     def redraw(self):
         s, bg = self.s, tk.Canvas.cget(self, 'bg')
-        w = max(self.fixed or s(122 if C.classic else ACTION_WIDTH), measure(self.font, self.text) + s(20))
-        h = s(31 if C.classic else 34)
+        w = max(self.fixed or s(ACTION_WIDTH), measure(self.font, self.text) + s(20))
+        h = s(34)
         active = (self.hover or self.pressed) and not self.disabled
         fill = C.accent_soft if active else C.surface
         line = C.accent if active else mix(C.control_edge, C.surface, 0.26)
         ink = C.accent_text if active else C.text
-        if C.classic:
-            ink = C.accent_text if self.primary or active else C.text
-        elif self.primary:
+        if self.primary:
             fill = mix(C.primary_fill, C.accent, 0.38) if active else C.primary_fill
             line, ink = C.accent, C.primary_ink
         if self.pressed:
@@ -404,13 +371,8 @@ class RoundButton(Widget, tk.Canvas):
         tk.Canvas.configure(self, width=w, height=h)
         self.delete('all')
         edge = 2 if self.focused else 1
-        state = 'disabled' if self.disabled else 'pressed' if self.pressed else 'hover' if self.hover else 'default'
-        image = self.images.classic(f'button-{state}', w) if C.classic and self.images else None
-        if image:
-            self.create_image(0, 0, image=image, anchor='nw')
-        if not image or self.focused:
-            rounded(self, edge / 2, edge / 2, w - edge / 2, h - edge / 2, s(7 if C.classic else 4),
-                    fill='' if image else fill, outline=C.focus if self.focused else line, width=edge)
+        rounded(self, edge / 2, edge / 2, w - edge / 2, h - edge / 2, s(4),
+                fill=fill, outline=C.focus if self.focused else line, width=edge)
         self.create_text(w / 2, h / 2, text=self.text, font=self.font, fill=ink)
         tk.Canvas.configure(self, cursor='arrow' if self.disabled else 'hand2')
 
@@ -426,7 +388,7 @@ class SignInCode(tk.Frame):
         self.label = tk.Label(row, textvariable=code, font=f['code'], bg=C.surface, fg=C.accent_text)
         self.label.pack(side='left')
         self.button = RoundButton(row, 'Copy code', self.copy, f['button'], s, primary=True, bg=C.surface,
-                                  width=s(110), images=win.img)
+                                  width=s(110))
         self.button.pack(side='left', padx=(s(18), 0))
         self.hint = tk.Label(self, text=instruction, font=f['hint'], bg=C.surface, fg=C.muted, anchor='w',
                              justify='left', wraplength=s(260))
@@ -480,23 +442,18 @@ class SignInCode(tk.Frame):
 class Switch(Widget, tk.Canvas):
     """Switch and label share one click target and a BooleanVar."""
 
-    def __init__(self, master, text, variable, command, font, scale, bg=None, images=None):
+    def __init__(self, master, text, variable, command, font, scale, bg=None):
         self.variable, self.command, self.font, self.s = variable, command, font, scale
-        self.images, self.hover, self.pressed = images, False, False
         self.text = text
         self.pad = scale(3)
         s = scale
-        self.tw, self.th = (s(40), s(21)) if C.classic else (s(34), s(18))
-        self.W = 2 * self.pad + self.tw + s(10) + measure(font, self.text) + 2
-        self.H = s(28 if C.classic else 26)
-        tk.Canvas.__init__(self, master, width=self.W, height=self.H, bg=bg or C.panel, highlightthickness=0,
+        self.tw, self.th = s(34), s(18)
+        width = 2 * self.pad + self.tw + s(10) + measure(font, self.text) + 2
+        self.H = s(26)
+        tk.Canvas.__init__(self, master, width=width, height=self.H, bg=bg or C.panel, highlightthickness=0,
                            bd=0, cursor='hand2', takefocus=1)
         self.bind('<ButtonRelease-1>', self.release)
         self.bind('<ButtonPress-1>', lambda _: self.focus_set() if not self.disabled else None)
-        if C.classic:
-            self.bind('<Enter>', lambda _: self.point(True))
-            self.bind('<Leave>', lambda _: self.point(False))
-            self.bind('<ButtonPress-1>', lambda _: self.point(True, True), add='+')
         self.watch_focus()
         self.press_keys(self.toggle)
         self.trace = variable.trace_add('write', lambda *_: self.redraw())
@@ -510,12 +467,7 @@ class Switch(Widget, tk.Canvas):
             except tk.TclError:
                 pass
 
-    def point(self, hover, pressed=False):
-        self.hover, self.pressed = hover, pressed
-        self.redraw()
-
     def release(self, event):
-        self.pressed = False
         if 0 <= event.x < self.winfo_width() and 0 <= event.y < self.winfo_height():
             self.toggle()
 
@@ -538,14 +490,9 @@ class Switch(Widget, tk.Canvas):
         if self.focused:
             rounded(self, x - s(3), cy - th / 2 - s(3), x + tw + s(3), cy + th / 2 + s(3), th / 2 + s(3),
                     outline=C.focus, width=2)
-        state = 'disabled' if self.disabled else 'pressed' if self.pressed else 'hover' if self.hover else 'default'
-        image = self.images.classic(f'switch-{"on" if on else "off"}-{state}') if C.classic and self.images else None
-        if image:
-            self.create_image(x, cy, image=image, anchor='w')
-        else:
-            rounded(self, x, cy - th / 2, x + tw, cy + th / 2, th / 2, fill=track, outline=track)
-            kx = x + (th - kn) / 2 + (tw - th if on else 0)
-            rounded(self, kx, cy - kn / 2, kx + kn, cy + kn / 2, kn / 2, fill=knob, outline=knob)
+        rounded(self, x, cy - th / 2, x + tw, cy + th / 2, th / 2, fill=track, outline=track)
+        kx = x + (th - kn) / 2 + (tw - th if on else 0)
+        rounded(self, kx, cy - kn / 2, kx + kn, cy + kn / 2, kn / 2, fill=knob, outline=knob)
         self.create_text(x + tw + s(10), cy, text=self.text, font=self.font, fill=ink, anchor='w')
         tk.Canvas.configure(self, cursor='arrow' if self.disabled else 'hand2')
 
@@ -557,7 +504,6 @@ class Picker(Widget, tk.Canvas):
     def __init__(self, master, font, detail_font, scale, open, bg=None, images=None):
         self.text, self.detail, self.badge = '', '', ''
         self.font, self.detail_font, self.s, self.open, self.images = font, detail_font, scale, open, images
-        self.hover = False
         tk.Canvas.__init__(self, master, bg=bg or C.panel, highlightthickness=0, bd=0, height=scale(34),
                            cursor='hand2', takefocus=1)
         self.bind('<ButtonRelease-1>', lambda e: self.open_menu() if 0 <= e.y < self.winfo_height() else None)
@@ -584,7 +530,7 @@ class Picker(Widget, tk.Canvas):
         ink, quiet = C.text, C.muted
         if self.disabled:
             line, ink, quiet = faded(line, bg), faded(C.disabled_text, bg), faded(C.disabled_text, bg)
-        rounded(self, edge / 2, edge / 2, w - edge / 2, h - edge / 2, s(8 if C.classic else 4),
+        rounded(self, edge / 2, edge / 2, w - edge / 2, h - edge / 2, s(4),
                 fill=C.surface, outline=line, width=edge)
         chevron = self.images.icon('chevron-down', 20, C.accent_text if not self.disabled else C.disabled_text) \
             if self.images else None
@@ -593,9 +539,6 @@ class Picker(Widget, tk.Canvas):
         right = w - s(36)
         if self.badge:
             bw = measure(self.detail_font, self.badge)
-            if C.classic:
-                rounded(self, right - bw - s(16), h / 2 - s(10), right, h / 2 + s(10), s(10), fill=C.accent_soft)
-                right -= s(8)
             self.create_text(right, h / 2, text=self.badge, font=self.detail_font, fill=quiet, anchor='e')
             right -= bw + s(14)
         x = s(12)
@@ -665,51 +608,6 @@ class LinkButton(Widget, tk.Canvas):
         if self.focused:
             self.create_rectangle(0, h - 2, w, h, fill=C.focus, outline='')
         tk.Canvas.configure(self, cursor='arrow' if self.disabled else 'hand2')
-
-
-class DiscordBanner(LinkButton):
-    """The way to the community, in Discord's colour: a speech bubble, what is there and a Join
-    button. The whole strip is the link."""
-
-    HEIGHT = 58
-    COLOUR, HOVER = '#5865F2', '#4752C4'
-    SOFT = '#E0E3FF'  # the second line on the colour
-    TITLE = 'Join our Discord'
-    TEXT_LINE = 'Questions, trading tips and bug reports'
-
-    def __init__(self, win):
-        self.f = win.f
-        super().__init__(win.bg, self.TITLE, win.open_discord, win.f['join'], bg=C.bg, scale=win.s)
-        self.configure(height=win.s(self.HEIGHT))
-        self.bind('<Configure>', lambda _: self.redraw())
-
-    def redraw(self):
-        s, f = self.s, self.f
-        w, h = self.winfo_width(), s(self.HEIGHT)
-        self.delete('all')
-        if w <= 1:
-            return
-        colour = self.HOVER if self.hover or self.focused else self.COLOUR
-        rounded(self, 0, 0, w - 1, h - 1, s(11), fill=colour, outline=colour)
-        # a speech bubble with three dots
-        x, y = s(16), s(15)
-
-        def bubble(c):
-            _rounded(c, x, y, x + s(32), y + s(23), s(9), '#FFFFFF', '', 1, ())
-            c.create_polygon(x + s(7), y + s(20), x + s(7), y + s(30), x + s(17), y + s(22), fill='#FFFFFF',
-                             outline='')
-            for i in range(3):
-                cx, cy, r = x + s(9 + 7 * i), y + s(11.5), s(2.2)
-                c.create_oval(cx - r, cy - r, cx + r, cy + r, fill=colour, outline='')
-        smooth.draw(self, (x, y, x + s(32), y + s(30)), bubble)
-        tx = x + s(46)
-        self.create_text(tx, s(19), text=self.TITLE, font=f['join'], fill='#FFFFFF', anchor='w')
-        detail = self.TEXT_LINE if w >= s(430) else 'Tips and support'
-        self.create_text(tx, s(39), text=detail, font=f['hint'], fill=self.SOFT, anchor='w')
-        bw, bh = measure(f['join'], 'Join') + s(40), s(32)
-        bx, by = w - bw - s(14), (h - bh) / 2
-        rounded(self, bx, by, bx + bw, by + bh, bh / 2, fill=self.SOFT if self.hover else '#FFFFFF')
-        self.create_text(bx + bw / 2, by + bh / 2, text='Join', font=f['join'], fill=colour)
 
 
 class ThinScroll(tk.Canvas):
@@ -814,20 +712,6 @@ class SectionHead(tk.Canvas):
 
     def __init__(self, master, win, glyph, title):
         s = win.s
-        if C.classic:
-            font = win.f['hint'] + ('bold',)
-            super().__init__(master, bg=C.panel, highlightthickness=0, bd=0, height=s(32),
-                             width=s(44) + measure(font, title.upper()) + 2)
-            tile = win.img.classic(f'badge-{glyph}') if glyph in ('game', 'sharing', 'prices') else None
-            if tile:
-                self.create_image(0, 0, image=tile, anchor='nw')
-            else:
-                rounded(self, 0, 0, s(32), s(32), s(8), fill=C.accent_soft)
-                icon = win.img.icon(glyph, 22, C.accent)
-                if icon:
-                    self.create_image(s(16), s(16), image=icon)
-            self.create_text(s(44), s(16), text=title.upper(), font=font, anchor='w', fill=C.text)
-            return
         font, track = win.f['heading'], s(1.25)
         width = s(32) + tracked_width(font, title.upper(), track) + 2
         super().__init__(master, bg=C.panel, highlightthickness=0, bd=0, height=s(24), width=width)
@@ -865,21 +749,20 @@ class Panel:
 
     def __init__(self, win, glyph, title):
         self.win, s = win, win.s
-        self.frame = tk.Frame(win.bg, bg=C.panel, padx=s(5), pady=s(8 if C.classic else 10))
+        self.frame = tk.Frame(win.bg, bg=C.panel, padx=s(5), pady=s(10))
         self.item = win.bg.create_window(0, 0, anchor='nw', window=self.frame)
         self.frame.grid_columnconfigure(1, weight=1)
         self.head = SectionHead(self.frame, win, glyph, title)
         self.head.grid(row=0, column=0, sticky='w')
         self.content = tk.Frame(self.frame, bg=C.panel)
-        self.content.grid(row=1, column=0, columnspan=3, sticky='ew', pady=(s(4 if C.classic else 8), 0))
+        self.content.grid(row=1, column=0, columnspan=3, sticky='ew', pady=(s(8), 0))
         self.action = None
         self.wrapping, self.adaptive = [], []
         self.inline = False
         self.frame.bind('<Configure>', lambda _: win.request_layout())
 
     def button(self, text, command, primary=False):
-        self.action = RoundButton(self.frame, text, command, self.win.f['button'], self.win.s, primary=primary,
-                                  images=self.win.img)
+        self.action = RoundButton(self.frame, text, command, self.win.f['button'], self.win.s, primary=primary)
         self.action.grid(row=0, column=2, sticky='e')
         return self.action
 
@@ -911,11 +794,7 @@ class Panel:
     def fit(self, width):
         s = self.win.s
         width -= 2 * s(5)
-        if C.classic:
-            inset = s(44) if width >= s(500) else 0
-            self.content.grid_configure(padx=(inset, 0))
-            width -= inset
-        elif self is self.win.game_panel:
+        if self is self.win.game_panel:
             inline = width >= s(510)
             if inline != self.inline:
                 self.inline = inline
@@ -980,7 +859,9 @@ class ExchangeView(tk.Frame):
 
         notice = report.get('website_notice', '')
         website = report.get('website', '')
-        if win.price_result.get():
+        if not WEBSITE_CONTROLS_ENABLED:
+            result('Website', 'Coming Soon')
+        elif win.price_result.get():
             result('Website', win.price_result.get())
         elif not linked:
             result('Website', 'Sign in for hourly prices and history')
@@ -988,7 +869,7 @@ class ExchangeView(tk.Frame):
             result('Website', website if website.startswith('error') else notice or website)
         else:
             result('Website', 'No prices downloaded yet')
-        result('GitHub', report.get('github_error') or win.last_sync.get())
+        result('GitHub', report.get('github_error') or report.get('github_notice') or win.last_sync.get())
         uploads = report.get('uploads', [])
         if uploads:
             refused = uploads[-1] if uploads[-1].endswith(' refused') else ''
@@ -1069,11 +950,6 @@ class SyncWindow:
         self.update_auto = tk.BooleanVar(value=config.get('update_addon', True))
         self.beta = tk.BooleanVar(value=config.get('beta', False))
         self.auto = tk.BooleanVar(value=not args.paused and config.get('automatic', True))
-        self.classic = tk.BooleanVar(value=config.get('classic_ui') is True)
-        if self.classic.get():
-            C.use('classic')
-        elif C.classic:
-            C.use(theme.system_theme())
         self.share = tk.BooleanVar(value=not args.download_only and (args.upload or bool(config.get('upload', False))))
         self.status = tk.StringVar(value='Finding your WoW installation…')
         self.last_sync = tk.StringVar(value='Not synced yet')
@@ -1101,7 +977,7 @@ class SyncWindow:
 
         root.title(PRODUCT)
         root.protocol('WM_DELETE_WINDOW', self.close)
-        self.width = min(s(720 if C.classic else WINDOW_WIDTH), max(s(520), root.winfo_screenwidth() - s(60)))
+        self.width = min(s(WINDOW_WIDTH), max(s(520), root.winfo_screenwidth() - s(60)))
         root.geometry(f'{self.width}x{min(s(840), root.winfo_screenheight() - s(90))}')
         root.minsize(s(380), s(320))
         self.window_style()
@@ -1155,7 +1031,7 @@ class SyncWindow:
         tk.Label(identity, text=name, font=f['source'], fg=C.text, bg=C.panel).pack(anchor='w')
         state = tk.Label(identity, textvariable=status, font=f['hint'], fg=C.muted, bg=C.panel, justify='left')
         state.pack(anchor='w')
-        action = RoundButton(row, 'Sign in', command, f['button'], s, images=self.img)
+        action = RoundButton(row, 'Sign in', command, f['button'], s)
         action.grid(row=0, column=2, sticky='e')
         details = tk.Frame(row, bg=C.panel)
         labels = []
@@ -1170,11 +1046,11 @@ class SyncWindow:
             labels.append(label)
         if not outgoing:
             self.share_button = Switch(details, 'Share my full scans publicly', self.share, self.options_changed,
-                                       f['switch'], s, images=self.img)
+                                       f['switch'], s)
             self.share_button.grid(row=1, column=0, columnspan=2, sticky='w', pady=(s(2), 0))
 
         def fit_source(width):
-            compact = width < s(580 if C.classic else 640)
+            compact = width < s(640)
             available = width - action.winfo_reqwidth() - s(14)
             start = 0 if compact else width // 4
             row.grid_columnconfigure(0, minsize=start)
@@ -1285,23 +1161,17 @@ class SyncWindow:
         self.versions(updater)
         updater.line()
         checks = updater.checks()
-        checks.add(Switch(checks, 'Auto-update addon', self.update_auto, self.addon_options_changed, f['switch'], s,
-                          images=img))
-        checks.add(Switch(checks, 'Beta versions', self.beta, self.beta_changed, f['switch'], s, images=img))
+        checks.add(Switch(checks, 'Auto-update addon', self.update_auto, self.addon_options_changed, f['switch'], s))
+        checks.add(Switch(checks, 'Beta versions', self.beta, self.beta_changed, f['switch'], s))
 
         settings = self.add_panel('settings', 'Settings')
-        self.classic_button = Switch(settings.frame, 'Classic appearance', self.classic, self.appearance_changed,
-                                     f['switch'], s, images=img)
-        self.classic_button.grid(row=0, column=2, sticky='e')
         checks = settings.checks()
-        self.auto_button = Switch(checks, 'Sync automatically', self.auto, self.options_changed, f['switch'], s,
-                                  images=img)
-        self.tray_button = Switch(checks, 'Keep in tray on close', self.tray_on, self.tray_changed, f['switch'], s,
-                                  images=img)
+        self.auto_button = Switch(checks, 'Sync automatically', self.auto, self.options_changed, f['switch'], s)
+        self.tray_button = Switch(checks, 'Keep in tray on close', self.tray_on, self.tray_changed, f['switch'], s)
         # Start with Windows: the registry entry is the setting (autostart), so it is read, not saved.
         self.autostart_on = getattr(self, 'autostart_on', None) or tk.BooleanVar(value=autostart.enabled())
         self.autostart_button = Switch(checks, 'Start in tray with Windows', self.autostart_on,
-                                       self.autostart_changed, f['switch'], s, images=img)
+                                       self.autostart_changed, f['switch'], s)
         for button in (self.auto_button, self.tray_button, self.autostart_button):
             checks.add(button)
         if not tray.available():
@@ -1312,20 +1182,9 @@ class SyncWindow:
             self.core.log('Start with Windows now starts this copy of the helper.')  # moved or updated: point here
         self.built = True
 
-        if C.classic:
-            # The original card reads Game, Sharing, Updater, Prices, then preferences.
-            self.panels = [game, sources, updater, prices, settings]
-            self.discord = DiscordBanner(self)
-            self.discord_item = self.bg.create_window(0, 0, anchor='nw', window=self.discord)
-            footer = self.footer = tk.Frame(self.bg, bg=C.bg)
-            self.footer_item = self.bg.create_window(0, 0, anchor='nw', window=footer)
-            info = img.classic('info', s(22))
-            if info:
-                tk.Label(footer, image=info, bg=C.bg, bd=0).pack(side='left', padx=(0, s(6)))
-        else:
-            settings.line()
-            footer = tk.Frame(settings.content, bg=C.panel)
-            footer.pack(fill='x')
+        settings.line()
+        footer = tk.Frame(settings.content, bg=C.panel)
+        footer.pack(fill='x')
         bg = footer.cget('bg')
         hint = tk.Label(footer, font=f['foot'], bg=bg, fg=C.muted, justify='left', anchor='w')
         hint.pack(side='left', fill='x', expand=True)
@@ -1333,13 +1192,12 @@ class SyncWindow:
                                    images=img, icon='chevron-right', scale=s, bg=bg)
         self.refresh_activity()
         self.activity.pack(side='right')
-        if not C.classic:
-            self.discord = LinkButton(footer, 'Discord', self.open_discord, f['link'], fg=C.accent_text,
-                                      images=img, icon='external', scale=s)
-            self.discord.pack(side='right', padx=(0, s(18)))
+        self.discord = LinkButton(footer, 'Discord', self.open_discord, f['link'], fg=C.accent_text,
+                                  images=img, icon='community', scale=s)
+        self.discord.pack(side='right', padx=(0, s(18)))
 
         def fit_footer(width):
-            reserved = 0 if C.classic else self.discord.winfo_reqwidth()
+            reserved = self.discord.winfo_reqwidth()
             hint.configure(text='/reload in game' if width < s(490) else 'Use /reload in game to refresh prices',
                            wraplength=width - reserved - self.activity.winfo_reqwidth() - s(26))
         settings.adaptive.append(fit_footer)
@@ -1365,26 +1223,12 @@ class SyncWindow:
             pass
         theme.set_title_bar(self.root, C.dark)
 
-    def appearance_changed(self):
-        """Only change the presentation. Keep the active session and the user's sync options intact."""
-        selected = self.classic.get()
-        try:
-            self.core.save_json(self.folder/'config.json', dict(self.config, classic_ui=selected))
-        except OSError as error:
-            self.classic.set(C.classic)
-            self.status.set(f'Could not save appearance: {error}')
-            self.tone('warn')
-            return
-        self.config['classic_ui'] = selected
-        self.apply_theme('classic' if selected else theme.system_theme())
-        self.classic_button.focus_set()
-
     def watch_theme(self):
         """Once a second: has Windows switched its mode (or the taskbar's)? Nothing is restarted."""
         self.theme_job = self.root.after(1000, self.watch_theme)
         try:
             name = theme.system_theme()
-            if not self.classic.get() and name != C.name and not self.closing:
+            if name != C.name and not self.closing:
                 self.apply_theme(name)
             self.refresh_tray_icon()
         except tk.TclError:
@@ -1457,17 +1301,6 @@ class SyncWindow:
         """The page: the design's grain tile over the whole canvas (flat colour without the file)."""
         c = self.bg
         c.delete('backdrop')
-        if C.classic:
-            bands = 48
-            for i in range(bands):
-                colour = mix('#F5F8FF', C.bg, i / (bands - 1))
-                c.create_rectangle(0, h * i / bands, w, h * (i + 1) / bands + 1, fill=colour, outline='',
-                                   tags='backdrop')
-            waves = self.img.classic('header-waves')
-            if waves:
-                c.create_image(w, -self.s(34), image=waves, anchor='ne', tags='backdrop')
-            c.tag_lower('backdrop')
-            return
         tile = self.img.texture()
         if tile:
             tw, th = tile.width(), tile.height()
@@ -1487,9 +1320,6 @@ class SyncWindow:
         """The coin and wordmark, the product name and the current sync status."""
         c, s, f = self.bg, self.s, self.f
         c.delete('header')
-        if C.classic:
-            self.classic_header(w)
-            return
         margin, stacked = self.margins(w)
         left = margin + (0 if stacked else s(10))
         right = w - margin - (0 if stacked else s(17))
@@ -1567,50 +1397,6 @@ class SyncWindow:
             tracked(c, px, cap, SUBTITLE.upper(), f['caption'], C.page_muted, s(1.8), tags=tags)
         c.tag_raise('header')
 
-    def classic_header(self, w):
-        """Blue feather, title and status. Move the status down before it can touch the subtitle."""
-        c, s, f = self.bg, self.s, self.f
-        x, cy = s(22), s(40)
-        logo = self.img.classic('app-icon')
-        if logo:
-            c.create_image(x, cy, image=logo, anchor='w', tags=('header', 'coin'))
-            x += s(62)
-        title, subtitle = 'ForeverFlip Sync', 'Community prices and updates for WoW Forever'
-        c.create_text(x, s(15), text=title, font=f['classic_title'], fill=C.text, anchor='nw', tags='header')
-        c.create_text(x, s(45), text=subtitle, font=f['hint'], fill=C.muted, anchor='nw', tags='header')
-        end = x + max(measure(f['hint'], subtitle), measure(f['classic_title'], title))
-        room = w - end - s(90)
-        stacked = room < s(145)
-        if stacked:
-            room, cy = w - s(86), s(85)
-        message = self.status.get()
-        width = max(1, min(room, measure(f['body'], message) + s(4)))
-        tx = s(56) if stacked else w - s(22) - width
-        ix = tx - s(20)
-        item = c.create_text(tx, cy, text=message, font=f['body'], fill=C.text, anchor='w',
-                             width=width, tags='header')
-        if message:
-            cy += max(0, s(68 if stacked else 10) - c.bbox(item)[1])
-            c.coords(item, tx, cy)
-        if not stacked:
-            c.create_line(ix - s(24), cy - s(18), ix - s(24), cy + s(18), fill=C.line, tags='header')
-        if self.tone_name == 'busy':
-            r = s(9)
-            self.spin_at, self.spin_shown = (ix, cy, r, C.accent), None
-            if smooth.available():
-                c.create_image(0, 0, anchor='nw', tags=('header', 'spinner'))
-                self.show_spinner()
-            else:
-                c.create_arc(ix - r, cy - r, ix + r, cy + r, start=self.spin_angle, extent=110, style='arc',
-                             outline=C.accent, width=s(2), tags=('header', 'spinner'))
-        else:
-            colour = {'ok': '#16A34A', 'error': '#DC2626', 'warn': '#EA8519'}.get(self.tone_name, C.accent)
-            image = self.img.icon(TONE_ICONS.get(self.tone_name, 'info'), 22, colour)
-            if image:
-                c.create_image(ix, cy, image=image, tags='header')
-        self.header_bottom = max(s(110 if stacked else 82), c.bbox(item)[3] + s(10) if message else 0)
-        c.tag_raise('header')
-
     def draw_status(self):
         w = self.bg.winfo_width()
         previous = self.header_bottom
@@ -1637,38 +1423,6 @@ class SyncWindow:
         self.layout_job = None
         self.layout()
 
-    def classic_card(self, w, margin):
-        """One rounded card with dividers, the original Discord banner and activity link."""
-        c, s = self.bg, self.s
-        top, left = self.header_bottom, margin + s(11)
-        y, width = top + s(4), w - 2 * left
-        dividers = []
-        for panel in self.panels:
-            panel.fit(width)
-            panel.frame.update_idletasks()
-            c.coords(panel.item, left, y)
-            c.itemconfigure(panel.item, width=width)
-            y += panel.frame.winfo_reqheight()
-            dividers.append(y)
-            y += 1
-        bottom, right = y + s(3), w - margin
-        # Draw small rounded ends so the antialiaser never allocates a bitmap as tall as the market list.
-        radius = s(11)
-        for edge in (top, bottom - 2 * radius):
-            rounded(c, margin, edge, right, edge + 2 * radius, radius, fill=C.panel, outline=C.panel_edge, tags='plate')
-        c.create_rectangle(margin, top + radius, right, bottom - radius, fill=C.panel, outline='', tags='plate')
-        for x in (margin, right):
-            c.create_line(x, top + radius, x, bottom - radius, fill=C.panel_edge, tags='plate')
-        for dy in dividers[:-1]:
-            c.create_line(left + s(5), dy, w - left - s(5), dy, fill=C.line, tags='plate')
-        banner_y = bottom + s(14)
-        c.coords(self.discord_item, margin, banner_y)
-        c.itemconfigure(self.discord_item, width=right - margin)
-        footer_y = banner_y + s(DiscordBanner.HEIGHT) + s(10)
-        c.coords(self.footer_item, left, footer_y)
-        c.itemconfigure(self.footer_item, width=width)
-        return footer_y + self.footer.winfo_reqheight()
-
     def layout(self):
         c, s, root = self.bg, self.s, self.root
         if c is None:
@@ -1681,19 +1435,16 @@ class SyncWindow:
             self.header_width = (w, C.name)
             self.draw_header(w)
         c.delete('plate')
-        if C.classic:
-            bottom = self.classic_card(w, margin)
-        else:
-            y = self.header_bottom
-            for panel in self.panels:
-                panel.fit(pw - 2 * cut)
-                panel.frame.update_idletasks()
-                h = panel.frame.winfo_reqheight() + 2
-                chamfered(c, margin + 0.5, y + 0.5, pw - 1, h - 1, cut, C.panel, C.panel_edge, tags='plate')
-                c.coords(panel.item, margin + cut, y + 1)
-                c.itemconfigure(panel.item, width=pw - 2 * cut)
-                y += h + gap
-            bottom = y - gap
+        y = self.header_bottom
+        for panel in self.panels:
+            panel.fit(pw - 2 * cut)
+            panel.frame.update_idletasks()
+            h = panel.frame.winfo_reqheight() + 2
+            chamfered(c, margin + 0.5, y + 0.5, pw - 1, h - 1, cut, C.panel, C.panel_edge, tags='plate')
+            c.coords(panel.item, margin + cut, y + 1)
+            c.itemconfigure(panel.item, width=pw - 2 * cut)
+            y += h + gap
+        bottom = y - gap
         if self.log_open:
             if self.log_item is None:
                 self.log_item = c.create_window(0, 0, anchor='nw', window=self.log_frame)
@@ -1701,10 +1452,7 @@ class SyncWindow:
             room = root.winfo_screenheight() - s(110) - (bottom + s(12) + s(28))
             log_h = max(s(76), min(s(190), room))
             top = bottom + s(8)
-            if C.classic:
-                rounded(c, margin, top, w - margin, top + log_h, s(11), fill=C.panel, outline=C.panel_edge, tags='plate')
-            else:
-                chamfered(c, margin + 0.5, top + 0.5, pw - 1, log_h - 1, cut, C.panel, C.panel_edge, tags='plate')
+            chamfered(c, margin + 0.5, top + 0.5, pw - 1, log_h - 1, cut, C.panel, C.panel_edge, tags='plate')
             c.coords(self.log_item, margin + cut, top + 1)
             c.itemconfigure(self.log_item, width=pw - 2 * cut, height=log_h - 2)
             bottom = top + log_h
@@ -1791,7 +1539,11 @@ class SyncWindow:
         self.refresh_share_state()
         self.sync_button.state(['disabled'] if value or not self.game else ['!disabled'])
         self.price_button_state()
-        self.site_button.state(['disabled'] if value and not self.site_running else ['!disabled'])
+        if WEBSITE_CONTROLS_ENABLED:
+            self.site_button.state(['disabled'] if value and not self.site_running else ['!disabled'])
+        else:
+            self.site_button.configure(text='Coming Soon')
+            self.site_button.state(['disabled'])
         if value:
             self.tone('busy')
 
@@ -2100,10 +1852,20 @@ class SyncWindow:
     # Site sign-in: prices and plans into the game, the journal back
 
     def price_button_state(self):
+        if not WEBSITE_CONTROLS_ENABLED:
+            self.prices_button.configure(text='Coming Soon')
+            self.prices_button.state(['disabled'])
+            return
         ready = self.game and self.site_linked and not self.busy and not self.site_running
         self.prices_button.state(['!disabled'] if ready else ['disabled'])
 
     def refresh_site_state(self):
+        if not WEBSITE_CONTROLS_ENABLED:
+            self.site_button.configure(text='Coming Soon')
+            self.site_button.state(['disabled'])
+            self.site_text.set('Coming Soon')
+            self.price_button_state()
+            return
         if self.site_running:
             self.site_button.configure(text='Cancel')
             self.price_button_state()
@@ -2117,6 +1879,8 @@ class SyncWindow:
         self.site_text.set('Linked' if linked else 'Not linked')
 
     def site_in_or_out(self):
+        if not WEBSITE_CONTROLS_ENABLED:
+            return
         site, agent = site_link.site_url(self.config), f'ForeverFlipSync/{self.core.VERSION}'
         if self.site_running:
             self.site_cancel = True
@@ -2285,6 +2049,8 @@ class SyncWindow:
             self.tone('ok' if self.auto.get() else 'idle')
 
     def download_site_prices(self):
+        if not WEBSITE_CONTROLS_ENABLED:
+            return
         if self.busy or self.site_running or not self.game or self.closing:
             return
         if not site_link.load_token(self.folder):

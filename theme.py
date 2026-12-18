@@ -19,16 +19,6 @@ ASSETS = pathlib.Path(getattr(sys, '_MEIPASS', pathlib.Path(__file__).resolve().
 NAMES = ('dark', 'light')
 PERSONALIZE = r'Software\Microsoft\Windows\CurrentVersion\Themes\Personalize'
 
-# The original Sync window is always light, independently of Windows' mode.
-CLASSIC = {
-    'bg': '#EAF2FF', 'panel': '#FFFFFF', 'panel-edge': '#BDCEFA', 'line': '#D3DFF6',
-    'surface': '#F7FAFF', 'control-edge': '#ADC0E8', 'text': '#07163D', 'muted': '#304879',
-    'accent': '#0066FF', 'accent-text': '#0056DA', 'accent-soft': '#DEEAFF',
-    'brand-on-page': '#0056DA', 'primary-fill': '#0066FF', 'focus': '#0066FF',
-    'switch-fill': '#0066FF', 'switch-off': '#BCCBE5', 'disabled-text': '#7B8BAA',
-    'success': '#137D3B', 'warning': '#985100', 'danger': '#C31F26',
-}
-
 
 def load_tokens(folder: pathlib.Path = ASSETS) -> dict:
     with open(folder/'theme'/'tokens.json', encoding='utf-8') as handle:
@@ -63,7 +53,6 @@ class Palette:
 
     def __init__(self, tokens: dict | None = None):
         self.tokens = dict(tokens or load_tokens())
-        self.tokens['classic'] = {**self.tokens.get('light', {}), **CLASSIC}
         self.name = ''
         self.use(system_theme())
 
@@ -84,10 +73,6 @@ class Palette:
     @property
     def dark(self) -> bool:
         return self.name == 'dark'
-
-    @property
-    def classic(self) -> bool:
-        return self.name == 'classic'
 
 
 def set_title_bar(window, dark: bool) -> bool:

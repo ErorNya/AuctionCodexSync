@@ -1,7 +1,6 @@
 """The design system in the window: the palette, the SVG icons, the Windows theme and the live switch."""
 __import__('_setup')  # this repository and the addon's test helpers on the path
 import argparse
-import json
 import pathlib
 import tempfile
 import unittest
@@ -65,7 +64,7 @@ class IconTests(unittest.TestCase):
 
     def test_a_dot_and_a_colour_override(self):
         image = svgicon.render('dark', 'info', 48, '#ff0000')
-        reds = [p for p in image.getdata() if p[3] > 200]
+        reds = [p for p in image.get_flattened_data() if p[3] > 200]
         self.assertTrue(reds and all(p[:3] == (255, 0, 0) for p in reds))
 
     def test_arcs_close_where_they_should(self):
@@ -139,12 +138,6 @@ class WindowThemeTests(unittest.TestCase):
             self.assertEqual(wide.count('EU Normal (Neutral)'), 1)
             self.assertEqual(len({button.winfo_reqwidth() for button in
                                   (w.sync_button, w.update_button, w.prices_button, w.site_button, w.login_button)}), 1)
-            w.classic_button.toggle()
-            w.layout()
-            self.assertEqual(list(labels(w.exchange)), wide)
-            self.assertEqual(len({button.winfo_reqwidth() for button in
-                                  (w.sync_button, w.update_button, w.prices_button, w.site_button, w.login_button)}), 1)
-            w.classic_button.toggle()
             w.apply_theme('light')
         w.exchange.fit(w.s(320))
         narrow = list(labels(w.exchange))
@@ -155,11 +148,10 @@ class WindowThemeTests(unittest.TestCase):
         w.layout()
         self.assertIn('Saved · 1,000 prices', list(labels(w.exchange)))
 
-    def test_classic_is_opt_in_and_switches_live_during_sign_in_or_sync(self):
+    def test_shell_follows_windows_theme_and_keeps_state_during_sign_in_or_sync(self):
         w = self.window
-        self.assertFalse(w.classic.get())
+        self.assertFalse(hasattr(w, 'classic_button'))
         w.config.update(automatic=False, upload=True)
-        original = dict(w.config)
         w.share.set(True)
         w.session = session = object()
         w.picker.set('WoW Forever', 'Game folder', '2 games')
@@ -171,57 +163,52 @@ class WindowThemeTests(unittest.TestCase):
         w.toggle_log()
         w.flush_log(['Sample entry'])
         old_menu = w.game_menu
-        before = len(w.classic.trace_info())
         with patch.object(theme, 'system_theme', return_value='light'):
-            for name in ('classic', 'light'):
-                w.classic_button.toggle()
+            for name in ('light', 'dark'):
+                w.apply_theme(name)
                 self.assertEqual(sync_gui.C.name, name)
                 self.assertFalse(old_menu.winfo_exists())
-                self.assertEqual(len(w.classic.trace_info()), before)
-                self.assertEqual(json.loads((w.folder / 'config.json').read_text(encoding='utf-8')),
-                                 dict(original, classic_ui=name == 'classic'))
                 self.assertIs(w.session, session)
                 self.assertTrue(w.busy and w.sync_button.disabled and w.share.get())
                 self.assertFalse(w.auto.get())
                 self.assertEqual(w.picker.detail, 'Game folder')
-                self.assertEqual(w.site_button.text, 'Cancel')
+                self.assertEqual(w.site_button.text, 'Coming Soon')
                 self.assertEqual(w.login_button.text, 'Cancel')
                 self.assertTrue(w.site_code_box.winfo_manager() and w.code_box.winfo_manager())
                 self.assertEqual((w.site_code.get(), w.code_text.get()), ('AAA-BBB', 'TEST-CODE'))
                 self.assertIn('Sample entry', w.output.get('1.0', 'end'))
                 self.assertTrue(w.log_open)
-                canvas = w.bg
-                w.watch_theme()
-                self.assertIs(w.bg, canvas)
+                self.assertFalse(hasattr(w, 'classic_button'))
 
-    def test_saved_classic_appearance_applies_at_startup_and_wraps_status(self):
+    def test_saved_classic_appearance_is_ignored_and_status_wraps(self):
         root = sync_gui.tk.Toplevel(self.root)
         root.withdraw()
         with patch.object(sync_gui.autostart, 'enabled', return_value=False), \
                 patch.object(sync_gui.SyncWindow, 'discover'), patch.object(sync_gui.SyncWindow, 'check_account'):
             w = sync_gui.SyncWindow(root, self.window.args, {'classic_ui': True}, self.window.folder, helper)
-        self.assertTrue(w.classic.get() and sync_gui.C.classic)
-        self.assertIsInstance(w.discord, sync_gui.DiscordBanner)
+        self.assertIn(sync_gui.C.name, theme.NAMES)
+        self.assertFalse(sync_gui.C.use('classic'))
+        self.assertFalse(hasattr(w, 'classic_button'))
+        self.assertEqual(w.discord.glyph, 'community')
         message = 'Waiting for website authentication. ' * 6
         w.status.set(message)
         w.draw_header(w.s(380))
         statuses = [i for i in w.bg.find_withtag('header') if w.bg.type(i) == 'text'
-                    and w.bg.itemcget(i, 'text') == message]
+                    and w.bg.itemcget(i, 'text').startswith('Waiting for website authentication.')]
         self.assertEqual(len(statuses), 1)
         x1, y1, x2, y2 = w.bg.bbox(statuses[0])
         self.assertTrue(0 < x1 < x2 < w.s(380))
         self.assertTrue(w.s(65) < y1 < y2 < w.header_bottom)
 
-    def test_failed_appearance_save_keeps_the_current_mode_and_settings(self):
+    def test_removed_appearance_switch_is_not_saved_by_a_theme_change(self):
         w = self.window
         canvas, before = w.bg, dict(w.config)
-        with patch.object(w.core, 'save_json', side_effect=OSError('read only')):
-            w.classic_button.toggle()
+        with patch.object(w.core, 'save_json') as save:
+            w.apply_theme('light')
         self.assertEqual(w.config, before)
-        self.assertFalse(w.classic.get())
-        self.assertIs(w.bg, canvas)
-        self.assertEqual(w.tone_name, 'warn')
-        self.assertIn('read only', w.status.get())
+        self.assertFalse(hasattr(w, 'classic_button'))
+        self.assertIsNot(w.bg, canvas)
+        save.assert_not_called()
 
     def test_a_windows_theme_change_rebuilds_the_window_without_losing_what_it_shows(self):
         w = self.window

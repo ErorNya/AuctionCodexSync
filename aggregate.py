@@ -97,6 +97,7 @@ RETAIL = "wow"  # WoW Retail: shared/retail-<region>/, one market per region
 FRESH = ffscan.MAX_AGE  # published scans older than this give no community price
 MIN_OBSERVATIONS = 2  # published scans (server snapshots) within FRESH needed for a price
 STATUS_FORMAT = 1
+CHECKED_EVERY = 6 * 3600  # status.json's checked_at is renewed at least this often
 
 
 
@@ -147,7 +148,10 @@ class Hub:
         try:
             self.call("POST", url, data, "application/gzip")
         except urllib.error.HTTPError as exc:
-            if exc.code != 422:  # already archived
+            # 422 is also GitHub's answer to an upload it refused for another reason: only an asset
+            # of that name in the release means the scan is archived already. A registry line without
+            # its file stopped every later run (confirm_pending could not load it).
+            if exc.code != 422 or not any(a.get("name") == name for a in self.assets(release)):
                 raise
 
     def raw_releases(self, since: float) -> list[dict]:
@@ -183,8 +187,13 @@ class Hub:
         self.json("PATCH", f"/repos/{self.repo}/issues/{number}",
                   {"state": "closed", "state_reason": "completed" if completed else "not_planned"})
 
-    # The workflow's token has no access to gists; secret gists are read without one.
+    # The workflow's token has no access to gists. Without one, secret gists are read under the
+    # anonymous limit (60 requests an hour per address, shared by the runners): GIST_TOKEN, a token
+    # of an account that can read public data, lifts it when the workflow passes one.
     def gist(self, gist_id):
+        token = os.environ.get("GIST_TOKEN")
+        if token:
+            return Hub(self.repo, token).call("GET", f"{API}/gists/{gist_id}")
         return self.call("GET", f"{API}/gists/{gist_id}", auth=False)
 
     def raw(self, url) -> bytes:
@@ -415,6 +424,10 @@ def archive_scan(hub, scan: ffscan.RawScan, packed: bytes, digest: str, uploader
 
 # Confirmation
 
+# What reading an archived scan can raise: the file gone or unreadable, GitHub not answering.
+LOAD_ERRORS = (OSError, EOFError, ValueError, KeyError, zlib.error)
+
+
 def lots(scan: ffscan.RawScan) -> Counter:
     return Counter((r.item, r.count, r.buyout, r.name) for r in scan.rows if r is not None and r.buyout > 0)
 
@@ -547,13 +560,30 @@ def confirm_pending(entries: list[dict], load, shared: pathlib.Path, now: float,
                  and abs(e["at"] - entry["at"]) <= PEER_WINDOW and e["name"] not in entry["compared"]]
         keys: set[str] = set()
         scan = None
+        # A scan whose archive cannot be read now (deleted, never stored, GitHub down) is left for a
+        # later run: one missing file raised out of every run, which then saved nothing at all.
+        if peers:
+            try:
+                scan = load(entry)
+            except LOAD_ERRORS as exc:
+                report.append(f"cannot read {entry['name']} now: {exc}")
+                peers = []
         for peer in peers:
+            try:
+                other = load(peer)
+            except LOAD_ERRORS as exc:
+                report.append(f"cannot read {peer['name']} now: {exc}")
+                continue  # not marked compared: tried again at the next run
             entry["compared"].append(peer["name"])
-            scan = scan or load(entry)
-            other = load(peer)
             if overlap(lots(scan), lots(other)) >= MIN_OVERLAP:
                 entry["peers"].append(peer["name"])
                 keys |= agreeing_items(scan, other)
+        if entry["peers"] and scan is None:
+            try:
+                scan = load(entry)
+            except LOAD_ERRORS as exc:
+                report.append(f"cannot read {entry['name']} now: {exc}")
+                continue
         if entry["peers"]:
             history = community_history(market_folder(shared, market(entry)), entry["scope"], entry["at"])
             compared, off = out_of_line(ffscan.summarize(scan), history)
@@ -691,8 +721,12 @@ def write_status(shared: pathlib.Path, entries: list[dict], now: float, publishe
             "reliable": reason is None,
             "reason": reason,
         }
-    if previous and previous.get("format") == STATUS_FORMAT and before == markets:
-        return previous  # nothing changed: no commit every half hour just for the time
+    # Nothing changed: no commit every half hour just for the time, but checked_at is renewed every
+    # CHECKED_EVERY, so readers never take a quiet house for one nobody has looked at for days.
+    if (previous and previous.get("format") == STATUS_FORMAT and before == markets
+            and isinstance(previous.get("checked_at"), (int, float))
+            and 0 <= now - previous["checked_at"] < CHECKED_EVERY):
+        return previous
     status = {"format": STATUS_FORMAT, "checked_at": int(now), "min_observations": MIN_OBSERVATIONS,
               "markets": markets}
     path.write_text(json.dumps(status, indent=2, sort_keys=True) + "\n", encoding="utf-8")
@@ -701,9 +735,15 @@ def write_status(shared: pathlib.Path, entries: list[dict], now: float, publishe
 
 STATUS_TEXT = {
     "trusted": "It is published in the community prices now.",
+    "confirmed": "Another player's scan confirmed it: it is published in the community prices now.",
     "pending": "It is published as soon as a scan of another player, taken within 3 hours, confirms it "
                "(within 24 hours).",
+    "disputed": "It was refused for the community prices: too many of its prices are far from the community's.",
+    "unconfirmed": "It was refused for the community prices: no other player's scan confirmed it within 24 hours.",
 }
+# A trusted scan whose summary was not added: the same server scan is published already, or it is
+# older than the summaries kept.
+NOT_ADDED = "It is archived; the same scan is in the community prices already."
 
 
 def process(hub, data: pathlib.Path, now: float, defer_completion: bool = False) -> list[str]:
@@ -723,11 +763,22 @@ def process(hub, data: pathlib.Path, now: float, defer_completion: bool = False)
             loaded[entry["name"]] = ffscan.decode_raw(gzip.decompress(packed).decode("utf-8"))
         return loaded[entry["name"]]
 
+    per_author: Counter = Counter()
     for issue in hub.scan_issues():
         number = issue["number"]
         if number in registered:
             # A previous run saved this scan but failed while acknowledging its issue.
             accepted.append(registered[number])
+            continue
+        # Refused uploads are never registered, so MAX_PER_DAY did not count them: one account's
+        # junk issues spent the gist reads every upload needs. Past the limit within one run, an
+        # account's further issues are refused before any request is made for them.
+        author = str((issue.get("user") or {}).get("login") or "").lower()
+        per_author[author] += 1
+        if per_author[author] > MAX_PER_DAY:
+            report.append(f"refused #{number}: more than {MAX_PER_DAY} upload issues at once")
+            hub.comment(number, f"The scan was refused: more than {MAX_PER_DAY} upload issues at once.")
+            hub.close(number, completed=False)
             continue
         try:
             entry, scan = accept_upload(hub, issue, entries, uploaders, now)
@@ -744,8 +795,11 @@ def process(hub, data: pathlib.Path, now: float, defer_completion: bool = False)
             continue
         entries.append(entry)
         loaded[entry["name"]] = scan
-        if entry["status"] == "trusted" and publish(shared, entry, scan, None):
-            published[(market(entry), entry["scope"])] = int(now)
+        if entry["status"] == "trusted":
+            if publish(shared, entry, scan, None):
+                published[(market(entry), entry["scope"])] = int(now)
+            else:
+                entry["not_added"] = True
         report.append(f"archived #{number} as {entry['archive']}/{entry['name']} ({entry['status']})")
         accepted.append(entry)
 
@@ -772,7 +826,8 @@ def acknowledge_entries(hub, entries: list[dict]) -> list[str]:
     report = []
     for entry in entries:
         number = entry["issue"]
-        status = STATUS_TEXT.get(entry["status"], f"Current status: {entry['status']}.")
+        status = NOT_ADDED if entry.get("not_added") else STATUS_TEXT.get(
+            entry["status"], f"Current status: {entry['status']}.")
         try:
             hub.comment(number, f"Archived unchanged as `{entry['name']}` in "
                                 f"[{entry['archive']}](https://github.com/{hub.repo}/releases/tag/{entry['archive']}): "

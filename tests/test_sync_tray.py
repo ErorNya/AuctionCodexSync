@@ -10,6 +10,7 @@ import unittest
 from unittest.mock import patch
 
 import foreverflip_sync as helper
+import sync_gui
 
 
 def alive(root):
@@ -19,7 +20,7 @@ def alive(root):
         return False
 
 
-class TrayWindowTests(unittest.TestCase):
+class WindowCase(unittest.TestCase):
     def setUp(self):
         try:
             import tkinter
@@ -28,15 +29,26 @@ class TrayWindowTests(unittest.TestCase):
             self.skipTest(f'Tk is not available: {error}')
         self.root.withdraw()
         self.addCleanup(lambda: alive(self.root) and self.root.destroy())
-        import sync_gui
-        self.gui = sync_gui
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
+        self.enterContext(patch.object(helper, 'LOG_SINK', None))
+        self.enterContext(patch.object(sync_gui.autostart, 'enabled', return_value=False))
+
+    def make_window(self, config):
         args = argparse.Namespace(paused=True, download_only=False, upload=False, game=None, repo=None)
         with patch.object(sync_gui.SyncWindow, 'discover'), patch.object(sync_gui.SyncWindow, 'check_account'):
-            self.window = sync_gui.SyncWindow(self.root, args, {'tray': True}, pathlib.Path(self.tmp.name), helper)
+            w = sync_gui.SyncWindow(self.root, args, config, pathlib.Path(self.tmp.name), helper)
+        w.next_update = float('inf')
+        return w
+
+
+class ReadyWindow(WindowCase):
+    def setUp(self):
+        super().setUp()
+        self.window = self.make_window({'tray': True})
         self.window.set_busy(False)
         # No real notification-area icon in tests.
+        self.enterContext(patch.object(sync_gui.tray, 'available', return_value=True))
         self.shown = []
         self.window.tray.show = lambda notice=None: self.shown.append(notice) or True
         self.window.tray.hide = lambda: self.shown.append('hidden')
@@ -45,11 +57,30 @@ class TrayWindowTests(unittest.TestCase):
         with patch.object(self.root, 'after'):
             self.window.poll()
 
+
+class TrayWindowTests(ReadyWindow):
+    def test_website_actions_stay_disabled_when_idle_and_linked(self):
+        w = self.window
+        w.game = w.folder / '_forever_'
+        with patch.object(sync_gui.site_link, 'load_token', return_value='token'), \
+                patch.object(sync_gui.threading, 'Thread') as thread:
+            for busy in (True, False):
+                w.set_busy(busy)
+                w.refresh_site_state()
+                for button in (w.site_button, w.prices_button):
+                    self.assertTrue(button.disabled)
+                    self.assertEqual(button.text, 'Coming Soon')
+                    button.click()
+            w.site_in_or_out()
+            w.download_site_prices()
+            thread.assert_not_called()
+
     def test_the_status_ring_turns_while_busy(self):
         w = self.window
         # The ring turns by the clock: frames drawn within one 6-degree step would look unmoved.
         clock = itertools.count(0, 0.1)
-        with patch.object(self.root, 'winfo_viewable', return_value=True), patch.object(self.root, 'after'),                 patch('time.perf_counter', lambda: next(clock)):
+        with patch.object(self.root, 'winfo_viewable', return_value=True), patch.object(self.root, 'after'), \
+                patch('time.perf_counter', lambda: next(clock)):
             w.set_busy(True)
             # A picture with Pillow, a plain arc without it (as on CI).
             moves = 'image' if w.bg.type('spinner') == 'image' else 'start'
@@ -65,8 +96,6 @@ class TrayWindowTests(unittest.TestCase):
 
     def test_closing_hides_into_the_tray_and_its_menu_opens_or_quits(self):
         w = self.window
-        if not self.gui.tray.available():
-            self.skipTest('pystray or Pillow is not installed')
         w.close()
         self.assertTrue(alive(self.root), 'the helper keeps running')
         self.assertEqual(self.root.state(), 'withdrawn')
@@ -87,163 +116,16 @@ class TrayWindowTests(unittest.TestCase):
         w.options_changed()
         self.assertTrue(helper.load_json(w.folder / 'config.json', {})['upload'])
         w.game = w.folder / '_forever_'
-        with patch.object(self.gui.threading, 'Thread') as thread, \
+        with patch.object(sync_gui.threading, 'Thread') as thread, \
                 patch.object(helper, 'run_once', return_value=0), \
                 patch.object(helper, 'config_dir', return_value=w.folder), \
                 patch.object(helper, 'saved_variable_files', return_value=[w.folder / 'test.lua']), \
                 patch.object(helper, 'my_scopes', return_value={'EU Normal-Alliance'}), \
-                patch.object(self.gui.site_link, 'load_token', return_value='token'), \
-                patch.object(self.gui.site_link, 'exchange', return_value={'sent': 0, 'official': False}) as exchange:
+                patch.object(sync_gui.site_link, 'load_token', return_value='token'), \
+                patch.object(sync_gui.site_link, 'exchange', return_value={'sent': 0, 'official': False}) as exchange:
             w.start_sync(force=True)
             thread.call_args.kwargs['target']()
         self.assertEqual(exchange.call_args.args[6], [])
-
-    def test_site_code_can_be_recopied_until_approval_and_survives_a_theme_change(self):
-        w, site = self.window, self.gui.site_link
-        code = 'BCDF-GHJK'
-        original_theme = self.gui.C.name
-        self.addCleanup(self.gui.C.use, original_theme)
-        device = {'user_code': code, 'device_code': 'private-device', 'verification_uri': 'https://s/#/link'}
-
-        def approve(*args, **kwargs):
-            self.pump()
-            browser.assert_called_once_with(device['verification_uri'])
-            self.assertTrue(w.site_code_box.winfo_manager())
-            copied.assert_called_once_with(code)
-            self.assertEqual(w.site_code.get(), code)
-            self.assertIn('Copied', w.site_code_box.hint.cget('text'))
-            self.assertTrue(w.prices_button.disabled)
-            w.apply_theme('light' if original_theme == 'dark' else 'dark')
-            self.assertTrue(w.site_code_box.winfo_manager())
-            self.assertEqual(w.site_code_box.button.text, 'Copy code')
-            w.site_code_box.button.click()
-            self.assertEqual(w.site_code_box.button.text, 'Copied')
-            self.assertEqual([item.args for item in copied.call_args_list], [(code,), (code,)])
-            self.assertEqual(cleared.call_count, 2)
-            return 'private-token'
-
-        with patch.object(site, 'start', return_value=device), patch.object(site, 'wait_for_token', approve), \
-                patch.object(site, 'save_token') as save, patch.object(w, 'start_sync') as sync, \
-                patch.object(self.gui.threading, 'Thread') as thread, patch.object(helper, 'log') as log, \
-                patch.object(self.gui.webbrowser, 'open') as browser, patch.object(self.root, 'clipboard_clear') as cleared, \
-                patch.object(self.root, 'clipboard_append') as copied:
-            self.assertFalse(w.site_code_box.winfo_manager())
-            w.site_button.click()
-            self.assertFalse(w.site_code_box.winfo_manager())
-            thread.call_args.kwargs['target']()
-            self.pump()
-            save.assert_called_once_with(w.folder, 'private-token')
-            sync.assert_called_once_with(force=True)
-            self.assertFalse(w.site_code_box.winfo_manager())
-            self.assertEqual(w.site_code.get(), '')
-            w.site_code_box.button.click()
-            self.assertEqual(copied.call_count, 2)
-            self.assertIn('Forever Flip site', str(log.call_args_list))
-            for value in (code, 'private-device', 'private-token', device['verification_uri']):
-                self.assertNotIn(value, str(log.call_args_list))
-
-    def test_site_clipboard_error_is_retryable_and_cancel_ignores_late_codes(self):
-        w = self.window
-        w.site_running = True
-        event = ('site_code', {'user_code': 'BCDF-GHJK', 'verification_uri': 'https://s/#/link'})
-        with patch.object(self.gui.webbrowser, 'open') as browser, patch.object(helper, 'log'), \
-                patch.object(self.root, 'clipboard_clear') as clear, patch.object(self.root, 'clipboard_append') as copy:
-            clear.side_effect = [self.gui.tk.TclError('busy'), None]
-            w.events.put(event)
-            self.pump()
-            copy.assert_not_called()
-            self.assertIn('Clipboard unavailable', w.site_code_box.hint.cget('text'))
-            self.assertEqual(w.site_code.get(), 'BCDF-GHJK')
-            w.site_code_box.button.click()
-            self.assertEqual(w.site_code_box.button.text, 'Copied')
-            w.site_button.click()
-            self.assertFalse(w.site_code_box.winfo_manager())
-            w.events.put(event)
-            self.pump()
-            self.assertEqual(w.site_code.get(), '')
-            copy.assert_called_once_with('BCDF-GHJK')
-            browser.assert_called_once()
-
-    def test_expired_site_code_is_removed_and_cannot_be_copied(self):
-        w = self.window
-        w.site_running = True
-        with patch.object(self.gui.webbrowser, 'open'), patch.object(helper, 'log'), \
-                patch.object(self.root, 'clipboard_clear'), patch.object(self.root, 'clipboard_append') as copy:
-            w.events.put(('site_code', {'user_code': 'BCDF-GHJK', 'verification_uri': 'https://s/#/link'}))
-            self.pump()
-            w.events.put(('site_done', 'Not linked to the site: the code expired.'))
-            self.pump()
-            self.assertFalse(w.site_code_box.winfo_manager())
-            self.assertEqual(w.site_code.get(), '')
-            w.site_code_box.button.click()
-            copy.assert_called_once_with('BCDF-GHJK')
-
-    def test_price_button_needs_a_game_and_site_link_and_runs_without_uploads(self):
-        w = self.window
-        self.assertTrue(w.prices_button.disabled)
-        w.game = w.folder / '_forever_'
-        w.next_update = float('inf')
-        w.refresh_site_state()
-        self.assertTrue(w.prices_button.disabled)
-        with patch.object(self.gui.threading, 'Thread') as thread, \
-                patch.object(helper, 'config_dir', return_value=w.folder), \
-                patch.object(helper, 'my_scopes', return_value={'EU Normal-Alliance'}), \
-                patch.object(self.gui.site_link, 'load_token', return_value='token'), \
-                patch.object(self.gui.site_link, 'exchange', return_value={'installed': True, 'houses': 2, 'at': 100}) as exchange:
-            w.refresh_site_state()
-            self.assertFalse(w.prices_button.disabled)
-            w.prices_button.click()
-            self.assertTrue(w.prices_button.disabled and w.busy)
-            w.prices_button.click()
-            thread.assert_called_once()
-            thread.call_args.kwargs['target']()
-            self.pump()
-            self.assertEqual(exchange.call_args.args[6], [])
-            self.assertTrue(exchange.call_args.kwargs['prices_only'])
-            self.assertFalse(w.busy or w.prices_button.disabled)
-            self.assertIn('2 auction houses', w.price_result.get())
-            self.assertIn('Restart WoW', w.price_result.get())
-            exchange.side_effect = self.gui.site_link.LinkError('No recent snapshot is available for this house')
-            w.prices_button.click()
-            thread.call_args.kwargs['target']()
-            self.pump()
-            self.assertIn('No recent snapshot', w.price_result.get())
-            self.assertIn('No recent snapshot', w.report['website'])
-            w.events.put(('community', {'website': 'error · site offline'}))
-            w.events.put(('error', 'Site sync failed'))
-            self.pump()
-            self.assertEqual(w.price_result.get(), '')
-            w.events.put(('community', {'website_notice': 'unavailable on this account'}))
-            w.events.put(('synced', 2))
-            self.pump()
-            self.assertIn('Website prices unavailable', w.status.get())
-        w.refresh_site_state()
-        self.assertTrue(w.prices_button.disabled)
-
-    def test_signing_out_waits_for_sync_and_clears_plans_even_when_offline(self):
-        w = self.window
-        site = self.gui.site_link
-        other = w.folder / 'two'
-        w.game = w.folder / 'one'
-        for game in (w.game, other):
-            self.gui.profiles.add_install(w.config, game)
-            site.write_plans(game, [{'title': 'Private plans'}], 123)
-        with patch.object(site, 'load_token', return_value='token'), \
-                patch.object(site, '_call', side_effect=OSError('offline')), \
-                patch.object(self.gui.threading, 'Thread') as thread:
-            w.set_busy(True)
-            self.assertTrue(w.site_button.disabled)
-            w.set_busy(False)
-            w.site_in_or_out()
-            self.assertTrue(w.busy)
-            thread.call_args.kwargs['target']()
-        self.pump()
-        self.assertFalse(w.busy)
-        self.assertFalse(w.site_button.disabled)
-        self.assertIn('Not linked', w.site_text.get())
-        for game in (w.game, other):
-            plans = game / 'Interface/AddOns/ForeverFlip_Shared/Plans.lua'
-            self.assertNotIn('Private plans', plans.read_text())
 
     def test_quit_waits_for_both_a_sync_and_an_update(self):
         w = self.window
@@ -262,7 +144,7 @@ class TrayWindowTests(unittest.TestCase):
     def test_installation_stays_selected_until_its_addon_update_finishes(self):
         w = self.window
         w.game = pathlib.Path(self.tmp.name)
-        with patch.object(self.gui.threading, 'Thread'):
+        with patch.object(sync_gui.threading, 'Thread'):
             w.start_update()
             self.assertTrue(w.picker.disabled)
             w.close()  # tray is on by default
@@ -319,41 +201,174 @@ class TrayWindowTests(unittest.TestCase):
     def test_without_an_icon_the_window_is_not_hidden(self):
         w = self.window
         w.tray.show = lambda notice=None: False
-        with patch.object(self.gui.tray, 'available', return_value=True):
-            w.close()
+        w.close()
         self.assertFalse(alive(self.root), 'it closes instead of hiding with nothing to bring it back')
 
 
-class TrayOptionTests(unittest.TestCase):
+class WebsiteWindowTests(ReadyWindow):
     def setUp(self):
-        try:
-            import tkinter
-            self.root = tkinter.Tk()
-        except Exception as error:  # no display
-            self.skipTest(f'Tk is not available: {error}')
-        self.root.withdraw()
-        self.addCleanup(lambda: alive(self.root) and self.root.destroy())
-        import sync_gui
-        self.gui = sync_gui
-        self.tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.tmp.cleanup)
+        self.enterContext(patch.object(sync_gui, 'WEBSITE_CONTROLS_ENABLED', True))
+        super().setUp()
 
-    def window(self, config):
-        args = argparse.Namespace(paused=True, download_only=False, upload=False, game=None, repo=None)
-        with patch.object(self.gui.SyncWindow, 'discover'), patch.object(self.gui.SyncWindow, 'check_account'):
-            return self.gui.SyncWindow(self.root, args, config, pathlib.Path(self.tmp.name), helper)
+    def test_site_code_can_be_recopied_until_approval_and_survives_a_theme_change(self):
+        w, site = self.window, sync_gui.site_link
+        code = 'BCDF-GHJK'
+        original_theme = sync_gui.C.name
+        self.addCleanup(sync_gui.C.use, original_theme)
+        device = {'user_code': code, 'device_code': 'private-device', 'verification_uri': 'https://s/#/link'}
 
+        def approve(*args, **kwargs):
+            self.pump()
+            browser.assert_called_once_with(device['verification_uri'])
+            self.assertTrue(w.site_code_box.winfo_manager())
+            copied.assert_called_once_with(code)
+            self.assertEqual(w.site_code.get(), code)
+            self.assertIn('Copied', w.site_code_box.hint.cget('text'))
+            self.assertTrue(w.prices_button.disabled)
+            w.apply_theme('light' if original_theme == 'dark' else 'dark')
+            self.assertTrue(w.site_code_box.winfo_manager())
+            self.assertEqual(w.site_code_box.button.text, 'Copy code')
+            w.site_code_box.button.click()
+            self.assertEqual(w.site_code_box.button.text, 'Copied')
+            self.assertEqual([item.args for item in copied.call_args_list], [(code,), (code,)])
+            self.assertEqual(cleared.call_count, 2)
+            return 'private-token'
+
+        with patch.object(site, 'start', return_value=device), patch.object(site, 'wait_for_token', approve), \
+                patch.object(site, 'save_token') as save, patch.object(w, 'start_sync') as sync, \
+                patch.object(sync_gui.threading, 'Thread') as thread, patch.object(helper, 'log') as log, \
+                patch.object(sync_gui.webbrowser, 'open') as browser, patch.object(self.root, 'clipboard_clear') as cleared, \
+                patch.object(self.root, 'clipboard_append') as copied:
+            self.assertFalse(w.site_code_box.winfo_manager())
+            w.site_button.click()
+            self.assertFalse(w.site_code_box.winfo_manager())
+            thread.call_args.kwargs['target']()
+            self.pump()
+            save.assert_called_once_with(w.folder, 'private-token')
+            sync.assert_called_once_with(force=True)
+            self.assertFalse(w.site_code_box.winfo_manager())
+            self.assertEqual(w.site_code.get(), '')
+            w.site_code_box.button.click()
+            self.assertEqual(copied.call_count, 2)
+            self.assertIn('Forever Flip site', str(log.call_args_list))
+            for value in (code, 'private-device', 'private-token', device['verification_uri']):
+                self.assertNotIn(value, str(log.call_args_list))
+
+    def test_site_clipboard_error_is_retryable_and_cancel_ignores_late_codes(self):
+        w = self.window
+        w.site_running = True
+        event = ('site_code', {'user_code': 'BCDF-GHJK', 'verification_uri': 'https://s/#/link'})
+        with patch.object(sync_gui.webbrowser, 'open') as browser, patch.object(helper, 'log'), \
+                patch.object(self.root, 'clipboard_clear') as clear, patch.object(self.root, 'clipboard_append') as copy:
+            clear.side_effect = [sync_gui.tk.TclError('busy'), None]
+            w.events.put(event)
+            self.pump()
+            copy.assert_not_called()
+            self.assertIn('Clipboard unavailable', w.site_code_box.hint.cget('text'))
+            self.assertEqual(w.site_code.get(), 'BCDF-GHJK')
+            w.site_code_box.button.click()
+            self.assertEqual(w.site_code_box.button.text, 'Copied')
+            w.site_button.click()
+            self.assertFalse(w.site_code_box.winfo_manager())
+            w.events.put(event)
+            self.pump()
+            self.assertEqual(w.site_code.get(), '')
+            copy.assert_called_once_with('BCDF-GHJK')
+            browser.assert_called_once()
+
+    def test_expired_site_code_is_removed_and_cannot_be_copied(self):
+        w = self.window
+        w.site_running = True
+        with patch.object(sync_gui.webbrowser, 'open'), patch.object(helper, 'log'), \
+                patch.object(self.root, 'clipboard_clear'), patch.object(self.root, 'clipboard_append') as copy:
+            w.events.put(('site_code', {'user_code': 'BCDF-GHJK', 'verification_uri': 'https://s/#/link'}))
+            self.pump()
+            w.events.put(('site_done', 'Not linked to the site: the code expired.'))
+            self.pump()
+            self.assertFalse(w.site_code_box.winfo_manager())
+            self.assertEqual(w.site_code.get(), '')
+            w.site_code_box.button.click()
+            copy.assert_called_once_with('BCDF-GHJK')
+
+    def test_price_button_needs_a_game_and_site_link_and_runs_without_uploads(self):
+        w = self.window
+        self.assertTrue(w.prices_button.disabled)
+        w.game = w.folder / '_forever_'
+        w.refresh_site_state()
+        self.assertTrue(w.prices_button.disabled)
+        with patch.object(sync_gui.threading, 'Thread') as thread, \
+                patch.object(helper, 'config_dir', return_value=w.folder), \
+                patch.object(helper, 'my_scopes', return_value={'EU Normal-Alliance'}), \
+                patch.object(sync_gui.site_link, 'load_token', return_value='token'), \
+                patch.object(sync_gui.site_link, 'exchange', return_value={'installed': True, 'houses': 2, 'at': 100}) as exchange:
+            w.refresh_site_state()
+            self.assertFalse(w.prices_button.disabled)
+            w.prices_button.click()
+            self.assertTrue(w.prices_button.disabled and w.busy)
+            w.prices_button.click()
+            thread.assert_called_once()
+            thread.call_args.kwargs['target']()
+            self.pump()
+            self.assertEqual(exchange.call_args.args[6], [])
+            self.assertTrue(exchange.call_args.kwargs['prices_only'])
+            self.assertFalse(w.busy or w.prices_button.disabled)
+            self.assertIn('2 auction houses', w.price_result.get())
+            self.assertIn('Restart WoW', w.price_result.get())
+            exchange.side_effect = sync_gui.site_link.LinkError('No recent snapshot is available for this house')
+            w.prices_button.click()
+            thread.call_args.kwargs['target']()
+            self.pump()
+            self.assertIn('No recent snapshot', w.price_result.get())
+            self.assertIn('No recent snapshot', w.report['website'])
+            w.events.put(('community', {'website': 'error · site offline'}))
+            w.events.put(('error', 'Site sync failed'))
+            self.pump()
+            self.assertEqual(w.price_result.get(), '')
+            w.events.put(('community', {'website_notice': 'unavailable on this account'}))
+            w.events.put(('synced', 2))
+            self.pump()
+            self.assertIn('Website prices unavailable', w.status.get())
+        w.refresh_site_state()
+        self.assertTrue(w.prices_button.disabled)
+
+    def test_signing_out_waits_for_sync_and_clears_plans_even_when_offline(self):
+        w = self.window
+        site = sync_gui.site_link
+        other = w.folder / 'two'
+        w.game = w.folder / 'one'
+        for game in (w.game, other):
+            sync_gui.profiles.add_install(w.config, game)
+            site.write_plans(game, [{'title': 'Private plans'}], 123)
+        with patch.object(site, 'load_token', return_value='token'), \
+                patch.object(site, '_call', side_effect=OSError('offline')), \
+                patch.object(sync_gui.threading, 'Thread') as thread:
+            w.set_busy(True)
+            self.assertTrue(w.site_button.disabled)
+            w.set_busy(False)
+            w.site_in_or_out()
+            self.assertTrue(w.busy)
+            thread.call_args.kwargs['target']()
+        self.pump()
+        self.assertFalse(w.busy)
+        self.assertFalse(w.site_button.disabled)
+        self.assertIn('Not linked', w.site_text.get())
+        for game in (w.game, other):
+            plans = game / 'Interface/AddOns/ForeverFlip_Shared/Plans.lua'
+            self.assertNotIn('Private plans', plans.read_text())
+
+
+class TrayOptionTests(WindowCase):
     def test_the_tray_is_on_for_a_new_config_and_a_saved_off_is_kept(self):
-        self.assertTrue(self.window({}).tray_on.get())
-        self.assertFalse(self.window({'tray': False}).tray_on.get())
+        self.assertTrue(self.make_window({}).tray_on.get())
+        self.assertFalse(self.make_window({'tray': False}).tray_on.get())
 
     def test_every_status_has_a_tray_image_for_both_taskbars(self):
-        for state in self.gui.TRAY_STATES.values():
+        for state in sync_gui.TRAY_STATES.values():
             for mode in ('dark', 'light'):
-                files = self.gui.tray_icons(state, mode)
+                files = sync_gui.tray_icons(state, mode)
                 self.assertTrue(all(path.is_file() for path in files), f'{mode} {state}')
-        self.assertTrue((self.gui.ASSETS/'app-icon.ico').is_file(), 'app-icon.ico is shipped with the helper')
-        self.assertEqual((self.gui.ASSETS/'app-icon.ico').read_bytes()[:4], b'\x00\x00\x01\x00', 'an ICO file')
+        self.assertTrue((sync_gui.ASSETS/'app-icon.ico').is_file(), 'app-icon.ico is shipped with the helper')
+        self.assertEqual((sync_gui.ASSETS/'app-icon.ico').read_bytes()[:4], b'\x00\x00\x01\x00', 'an ICO file')
 
 
 class FakePystray:
@@ -421,7 +436,6 @@ class TrayIconTests(unittest.TestCase):
                 thread.join(2)
 
     def test_the_icon_is_created_with_the_kit_image_and_its_menu_reaches_the_window(self):
-        import sync_gui
         t = self.tray.Tray([pathlib.Path('missing.png'), *sync_gui.tray_icons()], self.sent.append)
         self.assertTrue(t.show('still running'))
         self.wait(t)

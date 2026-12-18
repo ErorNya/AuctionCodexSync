@@ -190,6 +190,27 @@ class StatusTests(unittest.TestCase):
         self.assertIn('journal exchanged', report['website'])
         self.assertEqual(report['website_notice'], 'no detected character market or published snapshot')
 
+    def test_zero_download_keeps_a_reason_for_sync_diagnostics(self):
+        state = {'exchange': {'download_notice': '0 scans ready — prices older than 7 days'}}
+        report = helper.community_report(state)
+        self.assertEqual(report['github_notice'], '0 scans ready — prices older than 7 days')
+        self.assertNotIn('github_error', report)
+        self.assertIn('0 scans ready', helper.community_status(state)[0])
+
+    def test_zero_download_says_when_the_players_upload_was_refused(self):
+        state = {'results': {
+            'EU PvP-Horde@1': {'outcome': 'published', 'at': 10, 'answer': 'Published in the community prices now.'},
+            'EU PvP-Horde@2': {'outcome': 'refused', 'at': 20,
+                               'answer': '❌ The scan was refused: GitHub accounts younger than 7 days cannot upload yet.'},
+        }}
+        report = {'EU PvP-Horde': {'scans': 0, 'reason': 'no scan of it is published yet'}}
+        reasons = helper.zero_reasons(report, state)
+        self.assertEqual(reasons[-1], 'your last upload was refused '
+                                      '(GitHub accounts younger than 7 days cannot upload yet)')
+        self.assertEqual(len(reasons), 2)
+        state['results']['EU PvP-Horde@3'] = {'outcome': 'published', 'at': 30, 'answer': 'ok'}
+        self.assertEqual(helper.zero_reasons({}, state), [])
+
     def test_price_snapshot_without_a_valid_count_still_shows_its_time(self):
         scope, at = 'US Hardcore-Horde', 1_700_000_000
         for count in (None, 0, -1, True, 1.5, '20'):
@@ -226,7 +247,9 @@ class StatusTests(unittest.TestCase):
         state = {'exchange': {'ok_at': now, 'scopes': {
                     'A-Horde': {'scans': 2, 'own': 2, 'latest': now},
                     'B-Alliance': {'scans': 5, 'own': 1, 'latest': now}}},
-                 'results': {'A-Horde@1': {'outcome': 'waiting'}, 'A-Horde@2': {'outcome': 'refused'}},
+                 'results': {'A-Horde@1': {'outcome': 'waiting', 'at': now - 3600},
+                             'A-Horde@0': {'outcome': 'waiting', 'at': now - 3 * 86400},  # settled since
+                             'A-Horde@2': {'outcome': 'refused'}},
                  'pending': [{'issue': 9}]}
         text = '\n'.join(helper.community_status(state))
         self.assertIn('A (Horde): only your own scans so far', text)
