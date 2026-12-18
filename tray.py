@@ -99,7 +99,7 @@ class Tray:
         if self.icon is not None:
             try:
                 self.icon.title = f'Forever Flip Sync: {text}'[:127]
-            except Exception:
+            except Exception:  # the icon keeps its last tooltip
                 pass
 
     def hide(self):
@@ -107,5 +107,5 @@ class Tray:
         if icon is not None:
             try:
                 icon.stop()
-            except Exception:
+            except Exception:  # an icon whose loop already ended is gone anyway
                 pass

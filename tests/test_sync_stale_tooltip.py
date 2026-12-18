@@ -1,18 +1,13 @@
-"""T31 with Sync: a scan of the house brought by the Sync helper counts as fresh data for the
+"""With Sync: a scan of the house brought by the Sync helper counts as fresh data for the
 tooltip block, as a Full scan in the game does (the addon's test_stale_tooltip.py)."""
 
 __import__('_setup')  # this repository and the addon's test helpers on the path
-import re
 import time
 import unittest
 
-from test_addon import runtime
+from test_addon import clean, runtime
 from test_sync import RAW, ffscan, saved_variables
 from test_stale_tooltip import TIP
-
-
-def clean(text):
-    return re.sub(r'\|c[0-9a-fA-F]{8}|\|r', '', text)
 
 
 # The own full scan of RAW, made `scan_age` seconds old; then a Sync file holding a scan of the

@@ -2,9 +2,8 @@
 
 The look is the Quiet Terminal design system (assets/theme/tokens.json): a graphite (dark) or silver
 (light) window with grain, plates with cut corners, hairlines and one violet accent. The theme follows
-Windows' app mode and changes while the window is open. The widgets draw themselves on canvases from the
-palette (theme.py). The window follows the current system theme and keeps the same controls, account
-state and workers across theme changes.
+Windows' app mode and changes while the window is open, keeping the same controls, account state and
+workers. The widgets draw themselves on canvases from the palette (theme.py).
 """
 
 from __future__ import annotations
