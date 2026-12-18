@@ -39,3 +39,17 @@ atexit.register(shutil.rmtree, _APPDATA, True)
 # The maintainer's machine sets FF_WEBSITE_CONTROLS=1 (sync_gui.website_controls): the tests check
 # the window players get, so the switch is off for them.
 os.environ.pop('FF_WEBSITE_CONTROLS', None)
+
+# A Sync the player has running holds the single-instance lock: the tests take a lock of their own
+# name, so the console passes they run are never refused as a second copy.
+import single_instance  # noqa: E402
+
+_Instance = single_instance.Instance
+
+
+class _TestInstance(_Instance):
+    def __init__(self, name=single_instance.NAME + 'Tests'):
+        super().__init__(name)
+
+
+single_instance.Instance = _TestInstance
