@@ -69,9 +69,33 @@ class GuiStateTests(unittest.TestCase):
                                  next_update=float('inf'), next_check=0, busy=False,
                                  auto=Mock(get=Mock(return_value=True)),
                                  share=Mock(get=Mock(return_value=True)), session=session,
-                                 start_sync=Mock(), root=Mock(), poll=Mock())
+                                 start_sync=Mock(), root=Mock(), poll=Mock(),
+                                 next_prices=float('inf'))
         sync_gui.SyncWindow.poll(window)
         window.start_sync.assert_called_once()
+
+    def test_due_site_prices_download_on_their_own_and_wait_after_a_try(self):
+        window = SimpleNamespace(events=queue.Queue(), updating=False, closing=False, game=pathlib.Path('game'),
+                                 next_update=float('inf'), next_check=0, busy=False,
+                                 auto=Mock(get=Mock(return_value=False)), next_prices=0.0,
+                                 site_prices_due=Mock(return_value=True), download_site_prices=Mock(),
+                                 root=Mock(), poll=Mock())
+        with patch.object(sync_gui, 'WEBSITE_CONTROLS_ENABLED', True),                 patch.object(sync_gui.time, 'monotonic', return_value=1000):
+            sync_gui.SyncWindow.poll(window)
+            sync_gui.SyncWindow.poll(window)
+        window.download_site_prices.assert_called_once_with()
+        self.assertEqual(window.next_prices, 1600)
+
+    def test_automatic_site_prices_wait_while_automatic_sync_brings_them(self):
+        core = SimpleNamespace(site_prices_due=Mock(return_value=True))
+        window = SimpleNamespace(site_auto=Mock(get=Mock(return_value=True)), site_linked=True,
+                                 game=pathlib.Path('game'), auto=Mock(get=Mock(return_value=True)),
+                                 busy=False, site_running=False, session=SimpleNamespace(state={}), core=core)
+        self.assertFalse(sync_gui.SyncWindow.site_prices_due(window))
+        window.auto.get.return_value = False
+        self.assertTrue(sync_gui.SyncWindow.site_prices_due(window))
+        window.site_auto.get.return_value = False
+        self.assertFalse(sync_gui.SyncWindow.site_prices_due(window))
 
     def test_title_icon_uses_photos_without_ico_overriding_them(self):
         root, images = Mock(), Mock()

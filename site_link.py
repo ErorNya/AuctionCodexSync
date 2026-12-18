@@ -36,6 +36,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import zlib
+from email.utils import parsedate_to_datetime
 
 import ffscan
 import github_login
@@ -80,6 +81,24 @@ def site_url(config: dict | None = None) -> str:
     return str(given).rstrip("/")
 
 
+# Seconds the site's clock is ahead of this PC's. Snapshot times come from the site, and a
+# PC clock an hour slow made every new snapshot look like it came from the future.
+_skew = 0.0
+
+
+def _measure(date: str | None) -> None:
+    global _skew
+    try:
+        _skew = parsedate_to_datetime(date).timestamp() - time.time() if date else _skew
+    except (TypeError, ValueError, OverflowError):
+        pass
+
+
+def site_now() -> float:
+    """This PC's time moved onto the site's clock, for checks against snapshot times."""
+    return time.time() + _skew
+
+
 def _call(site: str, path: str, body=None, token: str | None = None, agent: str = "ForeverFlipSync",
           timeout: int = 60) -> dict:
     address = urllib.parse.urlsplit(site)
@@ -98,6 +117,7 @@ def _call(site: str, path: str, body=None, token: str | None = None, agent: str 
         req.add_unredirected_header("Authorization", f"Bearer {token}")
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
+            _measure(resp.headers.get("Date"))
             limit = (ffscan.PRICE_LIMIT if feed else 0) + 2 * 1024 * 1024
             data = resp.read(limit + 1)
             if feed and len(data) <= limit and resp.headers.get("Content-Encoding", "").lower() == "gzip":
@@ -480,6 +500,10 @@ def exchange(game: pathlib.Path, folder: pathlib.Path, site: str, token: str, st
         # A first login or a save being replaced supplies no identity for private uploads.
         return {"houses": 0, "official": False, "plans": 0, "sent": 0}
     link = state.setdefault("site", {})
+    global _skew
+    if not _skew and isinstance(link.get("clock_skew"), (int, float)):
+        # The first request of a run has not measured the clock yet, and the cache check comes before it.
+        _skew = float(link["clock_skew"])
     packs = pathlib.Path(folder) / PACKS
     official = game / "Interface" / "AddOns" / "ForeverFlip_Official"
     files = (official / "Data.lua", official / "ForeverFlip_Official.toc")
@@ -503,7 +527,7 @@ def exchange(game: pathlib.Path, folder: pathlib.Path, site: str, token: str, st
         pack, digest, since = None, None, 0
         try:
             parsed, saved_digest = _price_cache(cached, allowed)
-            if scope in parsed and max(v[0] for v in parsed.values()) <= time.time() + 600:
+            if scope in parsed and max(v[0] for v in parsed.values()) <= site_now() + 600:
                 pack = parsed
                 since = max(v[0] for v in pack.values())
                 digest = saved_digest
@@ -547,10 +571,10 @@ def exchange(game: pathlib.Path, folder: pathlib.Path, site: str, token: str, st
             if scope not in received:
                 raise LinkError("The site price pack is missing the requested auction house")
             at = max(v[0] for v in received.values())
-            if at != feed.get("at") or at > time.time() + 600 or any(
+            if at != feed.get("at") or at > site_now() + 600 or any(
                     row[0] < pack[name][0] for name, row in received.items() if pack and name in pack):
                 raise LinkError("Inconsistent site price timestamp")
-            if prices_only and scope not in companions and time.time() - received[scope][0] > ffscan.MAX_AGE:
+            if prices_only and scope not in companions and site_now() - received[scope][0] > ffscan.MAX_AGE:
                 raise LinkError(f"The latest {scope} prices are over seven days old. Installed prices were kept")
             pack = received
             digest = hashlib.sha256(current.encode()).hexdigest()
@@ -564,10 +588,10 @@ def exchange(game: pathlib.Path, folder: pathlib.Path, site: str, token: str, st
         elif feed["at"] != since or not (pack or bundled):
             raise LinkError("The site could not confirm the requested price snapshot")
         if pack:
-            if prices_only and scope not in companions and time.time() - pack[scope][0] > ffscan.MAX_AGE:
+            if prices_only and scope not in companions and site_now() - pack[scope][0] > ffscan.MAX_AGE:
                 raise LinkError(f"The latest {scope} prices are over seven days old. Installed prices were kept")
             # Never let stale bundled prices suppress a separate neutral request.
-            cutoff = time.time() - ffscan.MAX_AGE
+            cutoff = site_now() - ffscan.MAX_AGE
             pack = {name: row for name, row in pack.items()
                     if row[0] >= cutoff or (not prices_only and name not in companions)}
         if pack:
@@ -581,22 +605,23 @@ def exchange(game: pathlib.Path, folder: pathlib.Path, site: str, token: str, st
         if locked:
             raise LinkError("Site price packs are unavailable on this account")
         raise LinkError("No current site prices for " + ", ".join(missing) + ". Installed prices were kept")
-    now = int(time.time())
+    now, clock = int(time.time()), int(site_now())
+    link["clock_skew"] = round(_skew)
     latest = latest_prices(prices)
     times = {name: row[0] for name, row in latest.items()}
     if prices and not locked and not missing:
         expected = set(scopes_by_house.values())
         expected.update(companions)
         old_times = link.get("price_times", {})
-        expired = any(name in companions and now - stamp > ffscan.MAX_AGE for name, stamp in old_times.items())
+        expired = any(name in companions and clock - stamp > ffscan.MAX_AGE for name, stamp in old_times.items())
         rewrite = expired or link.get("written") != written or link.get("files") != before or len(before) != 2 or not old_times
         if not rewrite:
             times = old_times
         elif link.get("files") != before or any(old_times.get(name, 0) > times.get(name, 0) for name in expected):
             previous = _installed_prices(files[0])
             keep = {name: previous[name] for name in sorted(expected) if name in previous
-                    and times.get(name, 0) < previous[name][0] <= now + 600
-                    and (name not in companions or now - previous[name][0] <= ffscan.MAX_AGE)}
+                    and times.get(name, 0) < previous[name][0] <= clock + 600
+                    and (name not in companions or clock - previous[name][0] <= ffscan.MAX_AGE)}
             if keep:
                 prices.append(keep)
                 latest.update(keep)

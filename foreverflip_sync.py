@@ -778,6 +778,10 @@ def community_report(state: dict) -> dict:
     elif link.get("ok_at"):
         action = "prices and plans downloaded" if link.get("read_only") else "prices, plans and journal exchanged"
         report["website"] = f"{action} {_when(link['ok_at'])}"
+    skew = link.get("clock_skew")
+    if report.get("website") and isinstance(skew, (int, float)) and abs(skew) >= 300:
+        # Times in this window follow the PC clock, so a wrong clock is said where the times are read.
+        report["website"] += f" · this PC's clock is {round(abs(skew) / 60)} min {'behind' if skew > 0 else 'ahead of'} the site"
     price_times = link.get("price_times") or {}
     if link.get("pack_locked"):
         price_times = {}
@@ -993,6 +997,19 @@ class SyncSession:
             return count
         finally:
             save_json(self.state_path, self.state)
+
+
+def site_prices_due(state: dict, now: float | None = None) -> bool:
+    """Whether "Get site prices automatically" should ask the site now. The collector saves a snapshot
+    each hour, so ask once the newest one is over an hour old, and at most every ten minutes after a
+    try, so a house the site has not published yet is not asked every few seconds."""
+    site = state.get("site") if isinstance(state.get("site"), dict) else {}
+    now = site_link.site_now() if now is None else now
+    times = [t for t in (site.get("price_times") or {}).values() if isinstance(t, (int, float))]
+    tried = site.get("price_check") if isinstance(site.get("price_check"), (int, float)) else 0
+    if now - tried < 600:
+        return False
+    return not times or now - max(times) >= 3900
 
 
 def interval(text: str) -> int:

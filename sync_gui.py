@@ -955,6 +955,9 @@ class SyncWindow:
         self.update_auto = tk.BooleanVar(value=config.get('update_addon', True))
         self.beta = tk.BooleanVar(value=config.get('beta', False))
         self.auto = tk.BooleanVar(value=not args.paused and config.get('automatic', True))
+        self.site_auto = tk.BooleanVar(value=config.get('site_prices_auto', True))
+        # Give the first automatic sync the start, then look for site prices.
+        self.next_prices = time.monotonic() + 60
         self.share = tk.BooleanVar(value=not args.download_only and (args.upload or bool(config.get('upload', False))))
         self.status = tk.StringVar(value='Finding your WoW installation…')
         self.last_sync = tk.StringVar(value='Not synced yet')
@@ -1177,7 +1180,9 @@ class SyncWindow:
         self.autostart_on = getattr(self, 'autostart_on', None) or tk.BooleanVar(value=autostart.enabled())
         self.autostart_button = Switch(checks, 'Start in tray with Windows', self.autostart_on,
                                        self.autostart_changed, f['switch'], s)
-        for button in (self.auto_button, self.tray_button, self.autostart_button):
+        self.site_auto_button = Switch(checks, 'Get site prices automatically', self.site_auto,
+                                       self.site_auto_changed, f['switch'], s)
+        for button in (self.auto_button, self.site_auto_button, self.tray_button, self.autostart_button):
             checks.add(button)
         if not tray.available():
             self.tray_button.state(['disabled'])
@@ -2053,6 +2058,25 @@ class SyncWindow:
             self.status.set('Ready' if self.auto.get() else 'Automatic sync paused')
             self.tone('ok' if self.auto.get() else 'idle')
 
+    def site_auto_changed(self):
+        self.config['site_prices_auto'] = self.site_auto.get()
+        self.next_prices = 0.0
+        try:
+            self.core.save_json(self.folder/'config.json', self.config)
+        except OSError as error:
+            self.status.set(f'Could not save options: {error}')
+            self.tone('warn')
+
+    def site_prices_due(self):
+        """The hourly check of "Get site prices automatically", read from the saved state of this game."""
+        # With "Sync automatically" on, each sync already brings the site's new prices.
+        if not (self.site_auto.get() and self.site_linked and self.game) or self.auto.get():
+            return False
+        if self.busy or self.site_running:
+            return False
+        state = self.session.state if self.session is not None else self.core.load_json(self.state_file(self.game), {})
+        return self.core.site_prices_due(state if isinstance(state, dict) else {})
+
     def download_site_prices(self):
         if not WEBSITE_CONTROLS_ENABLED:
             return
@@ -2293,6 +2317,15 @@ class SyncWindow:
             self.flush_log(log_lines)
         if not self.updating and not self.closing and self.game and time.monotonic() >= self.next_update:
             self.start_update()
+        if not self.closing and WEBSITE_CONTROLS_ENABLED and time.monotonic() >= self.next_prices:
+            self.next_prices = time.monotonic() + 60
+            try:
+                if self.site_prices_due():
+                    # A failed try saves no check time: wait ten minutes before the next one.
+                    self.next_prices = time.monotonic() + 600
+                    self.download_site_prices()
+            except OSError as error:
+                self.status.set(str(error))
         if not self.busy and not self.closing and self.auto.get() and self.game and time.monotonic() >= self.next_check:
             self.next_check = time.monotonic() + 5
             try:

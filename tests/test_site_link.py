@@ -354,6 +354,28 @@ class Exchange(unittest.TestCase):
             self.assertEqual(site_link.exchange(*args, prices_only=True)["houses"], 1)
         self.assertEqual(state["site"]["price_times"], {home: later})
 
+    def test_a_pc_clock_an_hour_slow_takes_the_sites_new_snapshot_and_keeps_its_cache(self):
+        from email.utils import formatdate
+        home = "EU Normal-Alliance"
+        state, pc, stamp = {}, 1_000_000, 1_000_000 + 3600
+        official = pack({home: stamp}, [f"FF3|{home}|{ffscan.enc36(stamp)}|c:1,a,9,1,"])
+        requests = []
+        def reply(_site, path, *a, **k):
+            requests.append(path)
+            site_link._measure(formatdate(stamp + 60, usegmt=True))
+            since = int(path.rsplit("since=", 1)[1].split("&")[0])
+            return {"scope": home, "at": stamp, "official": None if since >= stamp else official}
+        args = (self.game, self.folder, "https://s", "tok", state, {home}, [])
+        self.addCleanup(setattr, site_link, "_skew", 0.0)
+        with patch.object(site_link, "_call", reply), patch.object(site_link.time, "time", return_value=pc):
+            self.assertEqual(site_link.exchange(*args, prices_only=True)["at"], stamp)
+            self.assertNotIn("error", state["site"])
+            self.assertEqual(state["site"]["clock_skew"], 3660)
+            # A new run starts with no measurement: the saved offset keeps the cached pack usable.
+            site_link._skew = 0.0
+            site_link.exchange(*args, prices_only=True)
+        self.assertIn(f"since={stamp}&digest=", requests[-1])
+
     def site(self, _site, path, body=None, token=None, **_):
         self.calls.append((path, body, token))
         if path.startswith("/api/sync/feed"):
