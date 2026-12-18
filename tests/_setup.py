@@ -35,3 +35,7 @@ import tempfile
 _APPDATA = tempfile.mkdtemp(prefix='ffsync-tests-')
 os.environ['APPDATA'] = _APPDATA
 atexit.register(shutil.rmtree, _APPDATA, True)
+
+# The maintainer's machine sets FF_WEBSITE_CONTROLS=1 (sync_gui.website_controls): the tests check
+# the window players get, so the switch is off for them.
+os.environ.pop('FF_WEBSITE_CONTROLS', None)
