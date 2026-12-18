@@ -571,11 +571,27 @@ def exchange(game: pathlib.Path, folder: pathlib.Path, site: str, token: str, st
             if scope not in received:
                 raise LinkError("The site price pack is missing the requested auction house")
             at = max(v[0] for v in received.values())
-            if at != feed.get("at") or at > site_now() + 600 or any(
-                    row[0] < pack[name][0] for name, row in received.items() if pack and name in pack):
+            if at != feed.get("at") or at > site_now() + 600 or (
+                    pack and scope in pack and received[scope][0] < pack[scope][0]):
                 raise LinkError("Inconsistent site price timestamp")
             if prices_only and scope not in companions and site_now() - received[scope][0] > ffscan.MAX_AGE:
                 raise LinkError(f"The latest {scope} prices are over seven days old. Installed prices were kept")
+            # A faction feed can contain a companion house whose latest collector snapshot is
+            # older than the copy already cached locally. Keep that newer companion instead of
+            # rejecting the whole faction update, because the two houses are collected separately.
+            merged = dict(received)
+            if pack:
+                merged.update({name: row for name, row in pack.items()
+                               if name in merged and row[0] > merged[name][0]})
+            if merged != received:
+                revisions = "\nshared.revisions = {\n" in current
+                current = ffscan.price_file(
+                    [row[1] for row in merged.values()],
+                    {name: row[0] for name, row in merged.items()},
+                    {name: row[2] for name, row in merged.items() if row[2] is not None},
+                    revisions=revisions,
+                )
+                received = merged
             pack = received
             digest = hashlib.sha256(current.encode()).hexdigest()
             _write(cached, current)

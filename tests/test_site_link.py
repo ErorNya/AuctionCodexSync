@@ -354,6 +354,29 @@ class Exchange(unittest.TestCase):
             self.assertEqual(site_link.exchange(*args, prices_only=True)["houses"], 1)
         self.assertEqual(state["site"]["price_times"], {home: later})
 
+    def test_new_faction_snapshot_keeps_a_newer_cached_companion(self):
+        home, neutral = "EU Normal-Alliance", "EU Normal-Neutral"
+        state = {}
+        first = pack({home: 100, neutral: 130}, [
+            f"FF3|{home}|{ffscan.enc36(100)}|c:1,a,9,1,",
+            f"FF3|{neutral}|{ffscan.enc36(130)}|c:2,b,9,1,",
+        ])
+        (self.folder / site_link.PACKS).mkdir(parents=True)
+        site_link._write(self.folder / site_link.PACKS / "eu-111.lua", first)
+        newer_home = pack({home: 140, neutral: 120}, [
+            f"FF3|{home}|{ffscan.enc36(140)}|c:1,c,9,1,",
+            f"FF3|{neutral}|{ffscan.enc36(120)}|c:2,d,9,1,",
+        ])
+        with patch.object(site_link, "_call", return_value={"scope": home, "at": 140, "official": newer_home}), \
+                patch.object(site_link.time, "time", return_value=200):
+            result = site_link.exchange(self.game, self.folder, "https://s", "tok", state,
+                                        {home}, [], prices_only=True)
+        self.assertTrue(result["installed"])
+        installed = ffscan.read_price_pack(
+            (self.game / "Interface/AddOns/ForeverFlip_Official/Data.lua").read_text())
+        self.assertEqual(installed[home][0], 140)
+        self.assertEqual(installed[neutral][0], 130)
+
     def test_a_pc_clock_an_hour_slow_takes_the_sites_new_snapshot_and_keeps_its_cache(self):
         from email.utils import formatdate
         home = "EU Normal-Alliance"
@@ -543,11 +566,17 @@ class Exchange(unittest.TestCase):
         first = prices(Alliance=120, Neutral=125)
         self.assertTrue(fetch(first)["installed"])
         before = data.read_bytes()
-        for reply in [prices(Neutral=130), prices(Alliance=119, Neutral=135), prices(Alliance=140, Neutral=124),
+        for reply in [prices(Neutral=130), prices(Alliance=119, Neutral=135),
                       {"at": None}, {"pack_access": False}, {"at": 150, "official": None}]:
             with self.subTest(reply=reply.get("at")), self.assertRaises(site_link.LinkError):
                 fetch(reply)
             self.assertEqual(data.read_bytes(), before)
+        merged = fetch(prices(Alliance=140, Neutral=124))
+        self.assertTrue(merged["installed"])
+        installed = ffscan.read_price_pack(data.read_text())
+        self.assertEqual(installed[neutral][0], 125)
+        self.assertEqual(state["site"]["price_times"], {home: 140, neutral: 125})
+        before = data.read_bytes()
         with self.assertRaisesRegex(site_link.LinkError, "seven days"):
             fetch(prices(Alliance=140), 141 + ffscan.MAX_AGE)
         self.assertEqual(data.read_bytes(), before)
