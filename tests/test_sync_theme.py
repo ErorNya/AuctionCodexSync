@@ -3,6 +3,7 @@ __import__('_setup')  # this repository and the addon's test helpers on the path
 import argparse
 import pathlib
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
 
@@ -120,7 +121,7 @@ class WindowThemeTests(unittest.TestCase):
         w.show_community({'site': {'price_times': {'EU Normal-Neutral': 2000},
                                    'price_counts': {'EU Normal-Neutral': 1000}},
                           'exchange': {'scopes': {'EU Normal-Neutral': {'scans': 2}}, 'shared_at': 2500},
-                          'results': {'scope@1': {'outcome': 'refused'}}})
+                          'results': {'scope@1': {'outcome': 'refused', 'at': int(time.time())}}})
 
         def labels(widget):
             for child in widget.winfo_children():

@@ -246,7 +246,9 @@ def _account_scopes(path: pathlib.Path, stamp: tuple[int, int], names: frozenset
         if not isinstance(owner, str) or not isinstance(char, dict):
             continue
         realm, _, name = owner.partition("-")
-        realm, name = realm.removesuffix(" (HC)"), name.casefold()
+        # The addon names a Forever character "Lasqa Twinpeaks", the game's folder "Lasqa-Twinpeaks";
+        # the roster keeps the given name, so the surname has to go here too, or no character matched.
+        realm, name = realm.removesuffix(" (HC)"), name.partition(" ")[0].casefold()
         if not name or (names is not None and ("", name) not in names and (realm, name) not in names):
             continue
         used = _character_scopes(char, realm)

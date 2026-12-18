@@ -89,6 +89,8 @@ class FollowTests(unittest.TestCase):
     def test_the_answers_are_sorted_into_outcomes(self):
         self.assertEqual(helper.upload_outcome('Checked and published in the community prices now.'), 'published')
         self.assertEqual(helper.upload_outcome('Refused: too old.'), 'refused')
+        self.assertEqual(helper.upload_outcome('❌ The scan was refused: this scan was uploaded already.'),
+                         'published')
         self.assertEqual(helper.upload_outcome('completed'), 'closed')
 
 
@@ -151,7 +153,10 @@ class StatusTests(unittest.TestCase):
         stamp = helper._when(at)
         state = {'exchange': {'scopes': {home: {'scans': 2, 'own': 2}, other: {'scans': 0}},
                               'shared_at': at},
-                 'results': {'a': {'outcome': 'refused'}},
+                 'results': {'a': {'outcome': 'refused', 'at': int(time.time())},
+                             'b': {'outcome': 'refused', 'at': int(time.time()) - 8 * 86400},
+                             'c': {'outcome': 'refused', 'at': int(time.time()),
+                                   'answer': 'Refused: this scan was uploaded already.'}},
                  'site': {'ok_at': at, 'read_only': True, 'price_times': {neutral: at, home: at},
                           'price_counts': {home: 29057, neutral: 1, other: 42}}}
         before = copy.deepcopy(state)
@@ -249,7 +254,7 @@ class StatusTests(unittest.TestCase):
                     'B-Alliance': {'scans': 5, 'own': 1, 'latest': now}}},
                  'results': {'A-Horde@1': {'outcome': 'waiting', 'at': now - 3600},
                              'A-Horde@0': {'outcome': 'waiting', 'at': now - 3 * 86400},  # settled since
-                             'A-Horde@2': {'outcome': 'refused'}},
+                             'A-Horde@2': {'outcome': 'refused', 'at': now}},
                  'pending': [{'issue': 9}]}
         text = '\n'.join(helper.community_status(state))
         self.assertIn('A (Horde): only your own scans so far', text)

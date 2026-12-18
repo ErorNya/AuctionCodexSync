@@ -334,6 +334,10 @@ def upload_outcome(answer: str) -> str:
     """The data repository's answer in one word: published, waiting (for a confirming scan of
     another player), refused or closed."""
     text = answer.lower()
+    # "Refused: this scan was uploaded already" means the scan is in the data already: a second copy
+    # of it (one the game once saved without a realm name, resent under the right one) is no failure.
+    if "uploaded already" in text:
+        return "published"
     if "refused" in text:
         return "refused"
     if "published in the community prices now" in text or "in the community prices already" in text:
@@ -354,7 +358,7 @@ def refused_upload(state: dict) -> str | None:
     the zero they download for a broken helper (issue #14 of the addon)."""
     results = state.get("results") or {}
     newest = max(results.values(), key=lambda r: r.get("at", 0), default=None)
-    if not newest or newest.get("outcome") != "refused":
+    if not newest or upload_outcome(newest.get("answer") or newest.get("outcome") or "") != "refused":
         return None
     answer = newest.get("answer", "").replace("❌", "").strip()
     for lead in ("The scan was refused:", "Refused:"):
@@ -379,6 +383,7 @@ def zero_reasons(report: dict, state: dict) -> list[str]:
 
 
 WAITING_FOR = 26 * 3600  # the data repository's 24 hours of waiting, and a run or two
+REFUSED_FOR = 7 * 86400  # a refusal stays on the window for a week, then the next uploads tell
 
 
 def remember_outcome(state: dict, ident: str, outcome: str, answer: str) -> None:
@@ -804,7 +809,8 @@ def community_report(state: dict) -> dict:
     counts = (("being checked", len(state.get("pending") or [])),
               ("awaiting a second player", sum(1 for r in results if r.get("outcome") == "waiting"
                                                and now - (r.get("at") or 0) <= WAITING_FOR)),
-              ("refused", sum(1 for r in results if r.get("outcome") == "refused")))
+              ("refused", sum(1 for r in results if upload_outcome(r.get("answer") or r.get("outcome") or "")
+                              == "refused" and now - (r.get("at") or 0) <= REFUSED_FOR)))
     parts = [f"{n} {what}" for what, n in counts if n]
     if exchange.get("shared_at"):
         parts.insert(0, f"sent {_when(exchange['shared_at'])}")

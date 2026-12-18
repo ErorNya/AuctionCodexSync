@@ -92,6 +92,14 @@ class ForeverScopeTests(unittest.TestCase):
         first.rmdir()
         self.assertEqual(profiles.forever_scopes(self.game), {'US Roleplay PvP-Horde'})
 
+    def test_an_owner_with_the_surname_matches_the_games_folder(self):
+        (self.accounts / 'A' / '93' / 'Lasqa-Twinpeaks').mkdir(parents=True)
+        self.save('A', '''{chars={
+          ["EU Normal-Lasqa Twinpeaks"]={homeScope="EU Normal-Alliance",
+            ownedSnapshots={["EU Normal-Alliance"]={}, ["EU Normal-Neutral"]={}}}
+        }}''')
+        self.assertEqual(profiles.forever_scopes(self.game), {'EU Normal-Alliance', 'EU Normal-Neutral'})
+
     def test_only_the_current_home_and_its_own_neutral_operations(self):
         self.save('A', '''{chars={
           ["EU Normal-One"]={homeScope="EU Normal-Alliance",
