@@ -59,6 +59,8 @@ def check_runtime(executable):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--output', type=pathlib.Path, default=ROOT/'dist')
+    # public: the release, Get 7 day prices and no site account; full: the maintainer's build (edition.py)
+    parser.add_argument('--edition', choices=('public', 'full'), default='public')
     args = parser.parse_args()
     if os.name != 'nt':
         parser.error('Build the Windows helper on Windows')
@@ -73,12 +75,15 @@ def main():
     version_file = work/'version.txt'
     version_file.write_text(str(version), encoding='utf-8')
     notices = stage_licenses(ROOT, output)
+    edition_file = work/'edition.txt'
+    edition_file.write_text(args.edition, encoding='ascii')
     command = [sys.executable, '-m', 'PyInstaller', '--noconfirm', '--onefile', '--windowed',
                '--version-file', str(version_file),
                '--name', 'ForeverFlipSync', '--paths', str(ROOT), '--distpath', str(output),
                '--workpath', str(work), '--specpath', str(work),
                # the window's images (the Forever Flip Sync asset kit) and the executable's icon
                '--add-data', f'{ROOT/"assets"}{os.pathsep}assets',
+               '--add-data', f'{edition_file}{os.pathsep}.',
                '--icon', str(ROOT/'assets/app-icon.ico'),
                # the tray icon (sync/tray.py): pystray picks its Windows backend at run time
                '--hidden-import', 'pystray._win32']
@@ -99,7 +104,7 @@ def main():
         raise RuntimeError(f'Missing or changed Windows version resource in {executable.name}')
     verify_licenses(executable, notices)
     check_runtime(executable)
-    print(f'Built {executable}. Verified {len(notices)} notices, frozen TLS, Tk and tray support.')
+    print(f'Built {executable} ({args.edition}). Verified {len(notices)} notices, frozen TLS, Tk and tray support.')
 
 
 if __name__ == '__main__':

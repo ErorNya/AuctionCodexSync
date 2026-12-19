@@ -273,6 +273,29 @@ class Exchange(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
+    def test_seven_days_of_prices_need_no_account_and_keep_a_newer_installed_house(self):
+        game = self.game
+        alliance, neutral = "EU Normal-Alliance", "EU Normal-Neutral"
+        def free(_site, path, token=None, **_):
+            self.assertIsNone(token)
+            self.assertTrue(path.startswith("/api/sync/free?"))
+            query = parse_qs(urlsplit(path).query)
+            self.calls.append((query["region"][0], query["house"][0]))
+            codes = [f"FF3|{scope}|3c|c:1,a,9,1," for scope in (alliance, neutral)]
+            return {"scope": alliance, "at": 120, "official": pack({alliance: 120, neutral: 120}, codes)}
+        installed = game / "Interface/AddOns/ForeverFlip_Official/Data.lua"
+        installed.parent.mkdir(parents=True)
+        installed.write_text(pack({neutral: 500}, [f"FF3|{neutral}|dw|c:2,a,9,1,"]), encoding="utf-8")
+        with patch.object(site_link, "_call", side_effect=free):
+            done = site_link.free_prices(game, "https://example.test", {alliance, neutral})
+        self.assertEqual(self.calls, [("eu", "111")])  # the faction pack carried the neutral house
+        self.assertEqual(done, {"houses": 2, "at": 120})
+        merged = ffscan.read_price_pack(installed.read_text(encoding="utf-8"), installed=True)
+        self.assertEqual((merged[alliance][0], merged[neutral][0]), (120, 500))
+        with patch.object(site_link, "_call", side_effect=site_link.LinkError("The site answered 404")):
+            with self.assertRaises(site_link.LinkError):
+                site_link.free_prices(game, "https://example.test", {alliance})
+
     def test_automatic_and_manual_downloads_follow_only_this_installs_characters(self):
         game = self.game / "_forever_"
         state = {}

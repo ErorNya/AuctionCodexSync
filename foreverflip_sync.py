@@ -929,6 +929,18 @@ class SyncSession:
         detail = _price_count(sum(counts.values())) if counts and len(counts) == done["houses"] else ""
         return f"{action}{detail} · {done['houses']} {houses} · latest {_when(done['at'])}{suffix}"
 
+    def download_free_prices(self, progress=None):
+        """Get 7 day prices of the public build: no account, the site's seven-day pack."""
+        first = not (self.game / "Interface/AddOns/ForeverFlip_Official/ForeverFlip_Official.toc").is_file()
+        try:
+            done = site_link.free_prices(self.game, site_link.site_url(self.config), my_scopes(self.game),
+                                         agent=f"ForeverFlipSync/{VERSION}", progress=progress)
+        except (HTTPException, OSError, ValueError) as exc:
+            raise site_link.LinkError(f"Prices not downloaded: {exc}") from exc
+        houses = "auction house" if done["houses"] == 1 else "auction houses"
+        suffix = ". Restart WoW" if first else ". Use /reload in game"
+        return f"Installed 7 days of prices · {done['houses']} {houses} · latest {_when(done['at'])}{suffix}"
+
     def site_pass(self, progress=None):
         """Prices and plans from the site, the journal back to it, when Sync is linked to the site.
         Return None when unlinked, False on failure, or the exchange summary on success."""

@@ -107,7 +107,7 @@ def _call(site: str, path: str, body=None, token: str | None = None, agent: str 
     data = None if body is None else json.dumps(body).encode("utf-8")
     req = urllib.request.Request(site + path, data=data, method="GET" if body is None else "POST")
     req.add_header("Accept", "application/json")
-    feed = path.startswith("/api/sync/feed?")
+    feed = path.startswith(("/api/sync/feed?", "/api/sync/free?"))
     if feed:
         req.add_header("Accept-Encoding", "gzip")
     req.add_header("User-Agent", agent)
@@ -390,6 +390,41 @@ def write_official(game: pathlib.Path, packs: list[dict]) -> None:
     data = merged_prices(packs)
     _write(folder / "Data.lua", data)
     _write(folder / "ForeverFlip_Official.toc", OFFICIAL_TOC)
+
+
+def free_prices(game: pathlib.Path, site: str, scopes: set[str], agent: str = "ForeverFlipSync",
+                progress=None) -> dict:
+    """Seven days of prices for the player's auction houses with no account (the public build's
+    Get 7 day prices). A newer pack already installed for a house is kept. Returns {houses, at}."""
+    progress = progress or (lambda _message: None)
+    scopes_by_house = {house_of(s): site_scope(s) for s in scopes if house_of(s)}
+    if not scopes_by_house:
+        raise LinkError("No character market found in WTF/Account. Log in with Forever Flip and use /reload first")
+    received = []
+    for (region, house), scope in sorted(scopes_by_house.items(), key=lambda kv: (kv[1].endswith("-Neutral"), kv[0])):
+        if any(scope in pack for pack in received):
+            continue  # a faction pack already carried its neutral house
+        progress(f"Downloading {scope} prices…")
+        query = urllib.parse.urlencode({"region": region, "house": house})
+        try:
+            feed = _call(site, "/api/sync/free?" + query, agent=agent, timeout=120)
+        except LinkError as exc:
+            if "answered 404" in str(exc):
+                continue
+            raise
+        if feed.get("scope", scope) != scope:
+            raise LinkError("The site returned a different auction house")
+        pack = _prices(feed.get("official"), {scope, scope.rsplit("-", 1)[0] + "-Neutral"})
+        if scope not in pack or pack[scope][0] > site_now() + 600:
+            raise LinkError("The site price pack is missing the requested auction house")
+        received.append(pack)
+    if not received:
+        raise LinkError("No site prices are available for your auction houses yet")
+    installed = _installed_prices(game / "Interface" / "AddOns" / "ForeverFlip_Official" / "Data.lua")
+    packs = [installed, *received] if installed else received
+    write_official(game, packs)
+    kept = latest_prices(received)
+    return {"houses": len(kept), "at": max(row[0] for row in kept.values())}
 
 
 # The journal back to the site

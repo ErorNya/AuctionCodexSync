@@ -21,6 +21,7 @@ from tkinter import filedialog, font as tkfont, messagebox
 
 import addon_update
 import autostart
+import edition
 import github_login
 import site_link
 import single_instance
@@ -42,8 +43,9 @@ DISCORD = 'https://discord.gg/6MqMFwWHwx'  # the addon's community
 # Website actions and automatic site price downloads are available by default. Keep this switch
 # central so busy-state and token refreshes cannot accidentally re-enable them when explicitly off.
 # FF_WEBSITE_CONTROLS=0 is an emergency opt-out for installations that cannot use the site yet.
+# The public build has no site account at all (edition.py): its prices come from Get 7 day prices.
 def website_controls(environ=os.environ):
-    return environ.get('FF_WEBSITE_CONTROLS', '1') == '1'
+    return edition.FULL and environ.get('FF_WEBSITE_CONTROLS', '1') == '1'
 
 
 WEBSITE_CONTROLS_ENABLED = website_controls()
@@ -1145,17 +1147,25 @@ class SyncWindow:
                                  activeforeground=C.accent_text, bd=0, relief='flat')
 
         prices = self.add_panel('prices', 'Auction prices')
-        self.prices_button = prices.button('Get site prices', self.download_site_prices)
+        if WEBSITE_CONTROLS_ENABLED:
+            self.prices_button = prices.button('Get site prices', self.download_site_prices)
+        else:
+            self.prices_button = prices.button('Get 7 day prices [Beta]', self.download_free_prices)
         self.exchange = ExchangeView(prices)
 
         sources = self.add_panel('sharing', 'Data sources')
         outgoing = ('Uploads disabled for this session' if self.args.download_only else
                     'Private journal and, if enabled, your listings')
-        self.site_button = self.source(sources, 'Website', self.site_text, self.site_in_or_out,
-                                       'Hourly prices, 30-day history and trade plans', outgoing)
-        divider = sources.line()
-        self.site_code_box = SignInCode(self, sources.content, self.site_code,
-                                       'Paste into “Code from Sync” and choose Link.', before=divider)
+        if WEBSITE_CONTROLS_ENABLED:
+            self.site_button = self.source(sources, 'Website', self.site_text, self.site_in_or_out,
+                                           'Hourly prices, 30-day history and trade plans', outgoing)
+            divider = sources.line()
+            self.site_code_box = SignInCode(self, sources.content, self.site_code,
+                                           'Paste into “Code from Sync” and choose Link.', before=divider)
+        else:
+            # The public build has no site sign-in: a hidden button keeps the shared state code simple.
+            self.site_button = RoundButton(sources.content, 'Sign in', self.site_in_or_out, f['button'], s)
+            self.site_code_box = type('NoCode', (), {'present': lambda *_: None, 'clear': lambda *_: None})()
         self.login_button = self.source(sources, 'GitHub', self.account_text, self.sign_in_or_out,
                                         'Community scans, addon and Sync updates')
         self.code_box = SignInCode(self, sources.content, self.code_text, 'Paste on GitHub and approve Forever Flip Sync.')
@@ -1671,6 +1681,11 @@ class SyncWindow:
         release, exe = self.helper_release, self_update.running_executable()
         if not release or exe is None:
             return
+        if edition.FULL:
+            # A release download is the public build: it would drop the site account of this one.
+            self.status.set('Your build has everything: build the new version with --edition full')
+            self.tone('warn')
+            return
         self.helper_running, self.helper_cancel = True, False
         self.helper_text.set(f'Downloading {addon_update.sync_brand(release["version"])}…')
         self.helper_link.configure(text='Cancel')
@@ -1862,8 +1877,8 @@ class SyncWindow:
 
     def price_button_state(self):
         if not WEBSITE_CONTROLS_ENABLED:
-            self.prices_button.configure(text='Coming Soon')
-            self.prices_button.state(['disabled'])
+            ready = self.game and not self.busy
+            self.prices_button.state(['!disabled'] if ready else ['disabled'])
             return
         ready = self.game and self.site_linked and not self.busy and not self.site_running
         self.prices_button.state(['!disabled'] if ready else ['disabled'])
@@ -2075,6 +2090,30 @@ class SyncWindow:
             return False
         state = self.session.state if self.session is not None else self.core.load_json(self.state_file(self.game), {})
         return self.core.site_prices_due(state if isinstance(state, dict) else {})
+
+    def download_free_prices(self):
+        if self.busy or not self.game or self.closing:
+            return
+        self.set_busy(True)
+        self.price_result.set('')
+        self.status.set('Downloading 7 days of prices…')
+        game = self.game
+        session = self.session
+
+        def work():
+            try:
+                current = session
+                if current is None:
+                    path = self.state_file(game)
+                    state = self.core.load_json(path, {})
+                    current = self.core.SyncSession(game, self.core.DEFAULT_REPO, state if isinstance(state, dict) else {},
+                                                    path, None, False, self.config, download_only=True)
+                result = current.download_free_prices(
+                    progress=lambda message: self.events.put(('sync_progress', message)))
+                self.events.put(('prices_done', result))
+            except Exception as error:
+                self.events.put(('prices_error', str(error)))
+        threading.Thread(target=work, daemon=True).start()
 
     def download_site_prices(self):
         if not WEBSITE_CONTROLS_ENABLED:

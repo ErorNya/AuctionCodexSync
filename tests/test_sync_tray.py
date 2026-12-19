@@ -64,7 +64,7 @@ class TrayWindowTests(ReadyWindow):
         self.enterContext(patch.object(sync_gui, 'WEBSITE_CONTROLS_ENABLED', False))
         super().setUp()
 
-    def test_website_actions_stay_disabled_when_idle_and_linked(self):
+    def test_without_website_controls_only_the_free_seven_days_can_be_fetched(self):
         w = self.window
         w.game = w.folder / '_forever_'
         with patch.object(sync_gui.site_link, 'load_token', return_value='token'), \
@@ -72,13 +72,15 @@ class TrayWindowTests(ReadyWindow):
             for busy in (True, False):
                 w.set_busy(busy)
                 w.refresh_site_state()
-                for button in (w.site_button, w.prices_button):
-                    self.assertTrue(button.disabled)
-                    self.assertEqual(button.text, 'Coming Soon')
-                    button.click()
+                self.assertTrue(w.site_button.disabled)
+                self.assertEqual(w.site_button.text, 'Coming Soon')
+                self.assertEqual(w.prices_button.text, 'Get 7 day prices [Beta]')
+                self.assertEqual(w.prices_button.disabled, busy)
             w.site_in_or_out()
             w.download_site_prices()
             thread.assert_not_called()
+            w.prices_button.click()
+            thread.assert_called_once()
 
     def test_the_status_ring_turns_while_busy(self):
         w = self.window
