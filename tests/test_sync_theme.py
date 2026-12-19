@@ -173,7 +173,7 @@ class WindowThemeTests(unittest.TestCase):
                 self.assertTrue(w.busy and w.sync_button.disabled and w.share.get())
                 self.assertFalse(w.auto.get())
                 self.assertEqual(w.picker.detail, 'Game folder')
-                self.assertEqual(w.site_button.text, 'Coming Soon')
+                self.assertEqual(w.site_button.text, 'Cancel')
                 self.assertEqual(w.login_button.text, 'Cancel')
                 self.assertTrue(w.site_code_box.winfo_manager() and w.code_box.winfo_manager())
                 self.assertEqual((w.site_code.get(), w.code_text.get()), ('AAA-BBB', 'TEST-CODE'))

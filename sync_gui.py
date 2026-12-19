@@ -39,11 +39,11 @@ ASSETS = theme.ASSETS
 
 C = theme.Palette()  # the colours of the current theme: C.panel, C.text, ...
 DISCORD = 'https://discord.gg/6MqMFwWHwx'  # the addon's community
-# Website actions are temporarily unavailable to players while their replacement UI is prepared.
-# Keep this switch central so busy-state and token refreshes cannot accidentally re-enable them.
-# FF_WEBSITE_CONTROLS=1 turns them on for the maintainer, who signs in and gets site prices meanwhile.
+# Website actions and automatic site price downloads are available by default. Keep this switch
+# central so busy-state and token refreshes cannot accidentally re-enable them when explicitly off.
+# FF_WEBSITE_CONTROLS=0 is an emergency opt-out for installations that cannot use the site yet.
 def website_controls(environ=os.environ):
-    return environ.get('FF_WEBSITE_CONTROLS') == '1'
+    return environ.get('FF_WEBSITE_CONTROLS', '1') == '1'
 
 
 WEBSITE_CONTROLS_ENABLED = website_controls()
@@ -2101,7 +2101,8 @@ class SyncWindow:
                     current = self.core.SyncSession(game, self.core.DEFAULT_REPO, state if isinstance(state, dict) else {},
                                                     path, None, False, self.config, download_only=True)
                 try:
-                    result = current.download_site_prices()
+                    result = current.download_site_prices(
+                        progress=lambda message: self.events.put(('sync_progress', message)))
                 finally:
                     self.events.put(('community', self.core.community_report(current.state)))
                 self.events.put(('prices_done', result))

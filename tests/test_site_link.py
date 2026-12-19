@@ -210,6 +210,16 @@ class Files(unittest.TestCase):
         self.assertEqual(first["items"][0], {"item": 2589, "action": "buy_and_sell", "quantity": 40, "max": 900,
                                              "target": 1500})
 
+    def test_plans_file_carries_the_sites_stock_rows_and_drops_bad_ones(self):
+        text = site_link.plans_file([], 1000, [
+            {"scope": "EU Normal-Alliance", "item": 2589, "held": 40, "cost": 36000, "expired": 1},
+            {"scope": "EU Normal-Alliance", "item": 2590, "held": "x", "cost": 1, "expired": 0},
+            {"scope": "EU Normal-Alliance", "item": 2591, "held": 0, "cost": 1, "expired": 0}])
+        plans = ffscan.lua_assignment(text, "ForeverFlipPlans")
+        self.assertEqual(plans["sells"], [{"scope": "EU Normal-Alliance", "item": 2589, "held": 40, "cost": 36000,
+                                           "expired": 1}])
+        self.assertNotIn("sells", site_link.plans_file([], 1000))
+
     def test_journal_rows_name_no_character_and_skip_what_the_site_cannot_place(self):
         chars = site_link.read_chars(SAVED)
         self.assertEqual(set(chars), {"EU Normal-Lasqa", "Other Server Realm-Lasqa"})
@@ -282,7 +292,7 @@ class Exchange(unittest.TestCase):
         def feed(_site, path, **_):
             query = parse_qs(urlsplit(path).query)
             self.assertEqual(query["history_days"], ["30"])
-            self.assertFalse(query.keys() - {"since", "digest", "region", "house", "history_days", "prices_only"})
+            self.assertFalse(query.keys() - {"since", "digest", "region", "house", "history_days", "prices_only", "estimates"})
             key = query["region"][0], query["house"][0]
             self.calls.append(key)
             scope = expected[key]
@@ -444,13 +454,15 @@ class Exchange(unittest.TestCase):
         state = {}
         pending = {"pending": True, "region": "eu", "house": 111}
         ready = self.site("https://s", "/api/sync/feed?since=0")
+        progress = []
         args = (self.game, self.folder, "https://s", "tok", state, {"EU Normal-Alliance"}, [self.saved])
         with patch.object(site_link, "_call", side_effect=[pending, ready, {}]) as call, \
                 patch.object(site_link.time, "sleep") as pause:
-            self.assertEqual(site_link.exchange(*args)["sent"], 2)
+            self.assertEqual(site_link.exchange(*args, progress=progress.append)["sent"], 2)
             pause.assert_called_once_with(5)
             self.assertEqual(call.call_args_list[0], call.call_args_list[1])
             self.assertEqual(call.call_args_list[2].args[1], "/api/sync/journal")
+        self.assertEqual(progress, ["Downloading EU Normal-Alliance prices…", "Preparing EU Normal-Alliance prices…"])
         before = repr(state)
         with patch.object(site_link, "_call", return_value=pending), \
                 patch.object(site_link.time, "monotonic", side_effect=[0, 605]):
@@ -641,10 +653,14 @@ class Exchange(unittest.TestCase):
             self.assertIn(scope, ffscan.read_price_pack(build(revisions=revision)))
         days = "/".join(ffscan.enc36(age) + ".9.a.1.0" for age in range(30))
         hours = "/".join(ffscan.enc36(age) + ".a" for age in range(24))
-        for history in (days, days + "//" + hours, "//" + hours):
+        tagged = "fc.0.0.1/sh.0.1/sh.n.2/"
+        for history in (days, days + "//" + hours, "//" + hours, days + "//" + tagged + hours,
+                        "//fc.1.1.1", "//sh.0.1"):
             self.assertIn(scope, ffscan.read_price_pack(build("c:1,a,9,1," + history)))
         for invalid in ("//o.a", "//1.0", "0.9.a.1.0//", "//1.a/1.b", "//1.a/0.a", "//0.zzzzzzzzzz",
-                        "//1.a//2.b", "u.1.1.1.1", "0.a.9.1.0/"):
+                        "//1.a//2.b", "u.1.1.1.1", "0.a.9.1.0/", "//fc.1.1.0", "//fc.1.zzzz.1",
+                        "//fc.zzzzzzzzz.1.1", "//fc.1.1.1/fc.1.1.1", "//0.a/fc.1.1.1", "//sh.o.1",
+                        "//sh.0.0", "//sh.1.1/sh.1.2", "//sh.1.1/sh.0.1", "//0.a/sh.1.2"):
             with self.subTest(history=invalid), self.assertRaises(ValueError):
                 ffscan.read_price_pack(build("c:1,a,9,1," + invalid))
         for body in ("c:1,a,b,1,", "c:1,a,9,0,", "c:1,zzzzzzzzzz,9,1,", "c:1,a,9,1,u.9.a.1.0",

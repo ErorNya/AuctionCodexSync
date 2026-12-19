@@ -887,6 +887,7 @@ class SyncSession:
         self.last_seen = {}
         self.next_download = self.next_follow = self.retry_at = 0.0
         self.failures = 0
+        self._progress = lambda _message: None
 
     def refresh_credentials(self, config, force=False):
         if self.upload and not self.download_only and (force or not self.token):
@@ -907,7 +908,7 @@ class SyncSession:
         self.state.setdefault("site", {}).update(error=reason, error_at=int(time.time()))
         return reason
 
-    def download_site_prices(self):
+    def download_site_prices(self, progress=None):
         folder = config_dir()
         token = site_link.load_token(folder)
         if not token:
@@ -915,7 +916,8 @@ class SyncSession:
         first = not (self.game / "Interface/AddOns/ForeverFlip_Official/ForeverFlip_Official.toc").is_file()
         try:
             done = site_link.exchange(self.game, folder, site_link.site_url(self.config), token, self.state,
-                                      my_scopes(self.game), [], agent=f"ForeverFlipSync/{VERSION}", prices_only=True)
+                                      my_scopes(self.game), [], agent=f"ForeverFlipSync/{VERSION}", prices_only=True,
+                                      progress=progress)
         except (site_link.LinkError, HTTPException, OSError, ValueError) as exc:
             raise site_link.LinkError(self.site_failure(folder, exc)) from exc
         finally:
@@ -927,7 +929,7 @@ class SyncSession:
         detail = _price_count(sum(counts.values())) if counts and len(counts) == done["houses"] else ""
         return f"{action}{detail} · {done['houses']} {houses} · latest {_when(done['at'])}{suffix}"
 
-    def site_pass(self):
+    def site_pass(self, progress=None):
         """Prices and plans from the site, the journal back to it, when Sync is linked to the site.
         Return None when unlinked, False on failure, or the exchange summary on success."""
         folder = config_dir()
@@ -937,7 +939,7 @@ class SyncSession:
         try:
             done = site_link.exchange(self.game, folder, site_link.site_url(self.config), token, self.state,
                                       my_scopes(self.game), [] if self.download_only else saved_variable_files(self.game),
-                                      agent=f"ForeverFlipSync/{VERSION}")
+                                      agent=f"ForeverFlipSync/{VERSION}", progress=progress or self._progress)
         except (site_link.LinkError, HTTPException, OSError, ValueError) as exc:
             log(f"Site: {self.site_failure(folder, exc)}.")
             return False
@@ -965,6 +967,7 @@ class SyncSession:
                                         or bool(self.state.get("pending")) and now >= self.next_follow)
 
     def sync(self, force=False, progress=None):
+        self._progress = progress or (lambda _message: None)
         before = self.fingerprint()
         # A roster change or removed account refreshes prices. Only changed saves can add scans.
         changed = [pathlib.Path(path) for path, stamp in before.items()

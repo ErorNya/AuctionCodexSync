@@ -324,7 +324,20 @@ def _lua(value) -> str:
     return "nil"
 
 
-def plans_file(plans: list[dict], generated: int) -> str:
+def _held_rows(sells) -> list[dict]:
+    """The site's stock rows (what the journal says you still hold) with whole numbers only."""
+    out = []
+    for row in sells or []:
+        if not isinstance(row, dict) or not isinstance(row.get("scope"), str):
+            continue
+        values = {k: row.get(k) for k in ("item", "held", "cost", "expired")}
+        if not all(type(v) is int and v >= 0 for v in values.values()) or not values["item"] or not values["held"]:
+            continue
+        out.append({"scope": row["scope"], **values})
+    return out[:200]
+
+
+def plans_file(plans: list[dict], generated: int, sells: list[dict] | None = None) -> str:
     lines = ["-- Written by Forever Flip Sync from your plans on the site. Replaced at every sync.",
              "ForeverFlipPlans = {", f"    generated = {int(generated)},", "    plans = {"]
     for plan in plans:
@@ -338,7 +351,16 @@ def plans_file(plans: list[dict], generated: int) -> str:
                 ("target", "target")) if item.get(src) is not None)
             lines.append(f"                {{ {fields} }},")
         lines += ["            },", "        },"]
-    lines += ["    },", "}"]
+    lines.append("    },")
+    held = _held_rows(sells)
+    if held:
+        # What the site's journal says each house still holds: Advisor -> Stock review lists it.
+        lines.append("    sells = {")
+        for row in held:
+            fields = ", ".join(f"{k} = {_lua(row[k])}" for k in ("scope", "item", "held", "cost", "expired"))
+            lines.append(f"        {{ {fields} }},")
+        lines.append("    },")
+    lines.append("}")
     return "\n".join(lines) + "\n"
 
 
@@ -354,13 +376,13 @@ def _write(path: pathlib.Path, text: str) -> None:
         tmp.unlink(missing_ok=True)
 
 
-def write_plans(game: pathlib.Path, plans: list[dict], generated: int) -> None:
+def write_plans(game: pathlib.Path, plans: list[dict], generated: int, sells: list[dict] | None = None) -> None:
     folder = game / "Interface" / "AddOns" / "ForeverFlip_Shared"
     if not (folder / "ForeverFlip_Shared.toc").exists():
         _write(folder / "ForeverFlip_Shared.toc", ffscan.SHARED_TOC)
     if not (folder / "Data.lua").exists():
         _write(folder / "Data.lua", "")
-    _write(folder / "Plans.lua", plans_file(plans, generated))
+    _write(folder / "Plans.lua", plans_file(plans, generated, sells))
 
 
 def write_official(game: pathlib.Path, packs: list[dict]) -> None:
@@ -556,9 +578,11 @@ def _send_profiles(site, token, agent, link, path, key) -> None:
 # One pass
 
 def exchange(game: pathlib.Path, folder: pathlib.Path, site: str, token: str, state: dict, scopes: set[str],
-             saved_files: list[pathlib.Path], agent: str = "ForeverFlipSync", *, prices_only=False) -> dict:
+             saved_files: list[pathlib.Path], agent: str = "ForeverFlipSync", *, prices_only=False,
+             progress=None) -> dict:
     """Prices and plans in, journal out. Returns what happened, for the window:
     {houses, official, plans, sent}. Raises SignedOut or LinkError."""
+    progress = progress or (lambda _message: None)
     scopes_by_house = {house_of(s): site_scope(s) for s in scopes if house_of(s)}
     # Read faction packs first: either faction can supply the shared neutral market.
     houses = sorted(scopes_by_house, key=lambda key: (scopes_by_house[key].endswith("-Neutral"), key))
@@ -579,7 +603,7 @@ def exchange(game: pathlib.Path, folder: pathlib.Path, site: str, token: str, st
     def signature():
         return [[st.st_size, st.st_mtime_ns] for st in (f.stat() for f in files if f.is_file())]
     before = signature()
-    prices, plans, fresh = [], [], False
+    prices, plans, sells, fresh = [], [], [], False
     missing = []
     tracking, generation = False, 0
     identity = None
@@ -587,6 +611,7 @@ def exchange(game: pathlib.Path, folder: pathlib.Path, site: str, token: str, st
     locked = False
     for region, house in houses:
         scope = scopes_by_house[region, house]
+        progress(f"Downloading {scope} prices…")
         bundled = max((prior[scope][0] for prior in prices if scope in prior), default=0)
         if prices_only and bundled:
             continue
@@ -610,6 +635,7 @@ def exchange(game: pathlib.Path, folder: pathlib.Path, site: str, token: str, st
         if digest:
             params["digest"] = digest
         params["history_days"] = ffscan.HISTORY_DAYS
+        params["estimates"] = 1
         if prices_only:
             params["prices_only"] = 1
         query = urllib.parse.urlencode(params)
@@ -622,6 +648,7 @@ def exchange(game: pathlib.Path, folder: pathlib.Path, site: str, token: str, st
                 raise LinkError("The site returned a different auction house")
             if feed.get("pending") is not True:
                 break
+            progress(f"Preparing {scope} prices…")
             if time.monotonic() - started >= 600:
                 raise LinkError(f"The site is still preparing {scope} prices. Try again shortly")
             time.sleep(5)
@@ -685,6 +712,10 @@ def exchange(game: pathlib.Path, folder: pathlib.Path, site: str, token: str, st
         if not prices_only:
             for plan in feed.get("plans") or []:
                 plans.append({**plan, "scope": scope})
+            # An older site sends no stock rows: Stock review then lists the game's own stock only.
+            for row in feed.get("sells") or []:
+                if isinstance(row, dict):
+                    sells.append({**row, "scope": scope})
     installed = False
     if prices_only and (locked or missing):
         if locked:
@@ -730,7 +761,7 @@ def exchange(game: pathlib.Path, folder: pathlib.Path, site: str, token: str, st
                             "No site prices are available for the saved auction houses yet")
         link.pop("error", None)
         return {"houses": len(times), "official": fresh, "installed": installed, "at": max(times.values())}
-    write_plans(game, plans, now)
+    write_plans(game, plans, now, sells)
 
     if not saved_files:
         # A download-only pass has no authority to alter the next private upload.

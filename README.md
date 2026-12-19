@@ -24,14 +24,19 @@ access, so this program does the network part:
   [data repository](https://github.com/ErorNya/ForeverFlip-Data).
 - **GitHub downloads.** Sync writes community scan summaries for your realms into the
   `ForeverFlip_Shared` addon. No GitHub account is needed to download them.
-- **Site prices.** The download button currently shows **Coming Soon**. Linked accounts can run
-  `ForeverFlipSync.exe --site-prices`. Sync downloads the official website pack for each detected market,
+- **Site prices.** After linking the website account under **Data sources**, choose **Get site prices**
+  for an immediate download. **Get site prices automatically** is on by default and checks hourly when
+  automatic sync is paused. Automatic sync also brings the latest site prices during its passes. Linked
+  accounts can also run `ForeverFlipSync.exe --site-prices`. Sync downloads the official website pack
+  for each detected market,
   validates its size, scope, timestamp and digest, merges neutral data separately and writes
   `ForeverFlip_Official` atomically. Restart WoW after the first installation, then use `/reload`
   for later updates. **Auction prices** shows the website's price count and snapshot time alongside
   GitHub community scans for each auction house. Each listed item can have up to 30 daily and 24 hourly prices. Missing observations
   stay empty. The addon uses the prices for history, `Sure` and `Est./day`, then checks live listings
-  before it permits a trade.
+  before it permits a trade. During a first cold 30-day pack build, the window reports the auction
+  house being downloaded and when the site is preparing its pack. Repeated polls reuse the server's
+  cached pack metadata instead of reopening the price database.
 - **Choosing markets.** Both automatic and manual downloads check the character folders under
   `_forever_/WTF/Account/<account>` against that account's Forever Flip saves. Log in with the addon
   and use `/reload` to save a new character's region, mode and faction. Older saves can supply these
@@ -41,9 +46,8 @@ access, so this program does the network part:
   neutral prices from either faction's pack and requests missing or stale prices separately.
   The next automatic check also detects changes to character folders without uploading an
   unchanged scan again. With no identified market, Sync leaves installed data alone.
-- **Linked site account.** Website sign-in controls are temporarily unavailable and are shown as
-  **Coming Soon** in the Sync window.
-  Existing linked accounts can still receive plans and official price packs and upload their private
+- **Linked site account.** Use **Sign in** under **Data sources → Website** to link the helper.
+  Linked accounts receive plans and official price packs and upload their private
   journal. Overlapping packs keep the latest scan and its
   matching hourly sales for each house, including the neutral house.
   Journal entries use their recorded auction house. A missing house can be inferred only when
@@ -73,7 +77,7 @@ access, so this program does the network part:
   **Beta versions** includes pre-releases.
 
 Select your installation under **Game** and choose **Sync now** for a pass across both sources.
-**Settings** controls automatic sync, closing to the tray and starting with Windows.
+**Settings** controls automatic sync, automatic site prices, closing to the tray and starting with Windows.
 Sync now uses the current light or dark design. Older saved Classic appearance values are
 ignored, so they cannot bring back the removed layout.
 
@@ -158,8 +162,8 @@ In Windows Explorer, open Properties and select Details to see the release versi
 and Sync name under Product version. A beta also carries the Windows prerelease flag.
 
 Sync reads `FF_GITHUB_TOKEN`, `FF_GAME`, `FF_SITE` and `FF_SYNC_THEME` (`dark` or `light`) from the
-environment. Earlier variable names still work as fallbacks. `FF_WEBSITE_CONTROLS=1` shows the
-website sign-in and site prices, which players see as Coming Soon for now.
+environment. Earlier variable names still work as fallbacks. Website controls and automatic site
+price downloads are enabled by default. Set `FF_WEBSITE_CONTROLS=0` only to hide them temporarily.
 
 Do not tag or release from here: `python tools/devflow.py release` in the addon writes the version into
 `foreverflip_sync.py`, commits and tags both repositories, and pushes this one first.

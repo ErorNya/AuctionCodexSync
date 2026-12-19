@@ -584,6 +584,8 @@ HISTORY_DAYS = 30
 HISTORY_HOURS = 24
 PRICE_DAY = re.compile(r"[0-9a-z]{1,2}(?:\.[0-9a-z]{1,10}){4}")
 PRICE_HOUR = re.compile(r"[0-9a-z]{1,2}\.[0-9a-z]{1,10}")
+PRICE_FORECAST = re.compile(r"fc\.([0-9a-z]{1,9})\.([0-9a-z]{1,4})\.([0-9a-z]{1,5})")
+PRICE_SOLD = re.compile(r"sh\.([0-9a-z]{1,2})\.([0-9a-z]{1,6})")
 PRICE_SALES = re.compile(PRICE_KEY + r",[0-9a-z]{1,8},[0-9a-z]{1,4}")
 PRICE_LIMIT = 48 * 1024 * 1024
 
@@ -607,7 +609,7 @@ def _price_values(data, history, version):
         return True
     # FF3 appends optional hourly prices after "//". A missing observation stays a gap.
     # Bound the record before splitting it, even for an untrusted cached download.
-    if len(history) > HISTORY_DAYS * 47 + 2 + HISTORY_HOURS * 14:
+    if len(history) > HISTORY_DAYS * 47 + 26 + HISTORY_HOURS * 27:
         return False
     days, sep, hours = history.partition("//")
     if sep and (version != "FF3" or not hours):
@@ -621,8 +623,25 @@ def _price_values(data, history, version):
         if not (last < offset < day_limit and 0 < low <= 10**12 and 0 < price <= 10**12 and count <= 10**9 and sold <= 10**9):
             return False
         last = offset
-    last = -1
-    for hour in hours.split("/") if hours else ():
+    last = last_sale = -1
+    for index, hour in enumerate(hours.split("/") if hours else ()):
+        if index == 0 and hour.startswith("fc."):
+            forecast = PRICE_FORECAST.fullmatch(hour)
+            if not forecast:
+                return False
+            rate, chance, watched = (int(field, 36) for field in forecast.groups())
+            if not (rate <= 10**13 and chance <= 10**6 and 0 < watched <= 10**7):
+                return False
+            continue
+        if last == -1 and hour.startswith("sh."):
+            sale = PRICE_SOLD.fullmatch(hour)
+            if not sale:
+                return False
+            age, quantity = (int(field, 36) for field in sale.groups())
+            if not (last_sale < age < HISTORY_HOURS and 0 < quantity <= 10**9):
+                return False
+            last_sale = age
+            continue
         if not PRICE_HOUR.fullmatch(hour):
             return False
         age, value = hour.split(".")

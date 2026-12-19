@@ -59,6 +59,11 @@ class ReadyWindow(WindowCase):
 
 
 class TrayWindowTests(ReadyWindow):
+    def setUp(self):
+        # Exercise the emergency opt-out while the normal window keeps website controls enabled.
+        self.enterContext(patch.object(sync_gui, 'WEBSITE_CONTROLS_ENABLED', False))
+        super().setUp()
+
     def test_website_actions_stay_disabled_when_idle_and_linked(self):
         w = self.window
         w.game = w.folder / '_forever_'
@@ -206,9 +211,10 @@ class TrayWindowTests(ReadyWindow):
 
 
 class WebsiteSwitchTests(unittest.TestCase):
-    def test_only_the_maintainers_variable_shows_the_website_controls(self):
+    def test_website_controls_are_enabled_by_default_with_an_explicit_opt_out(self):
+        self.assertTrue(sync_gui.website_controls({}))
         self.assertTrue(sync_gui.website_controls({'FF_WEBSITE_CONTROLS': '1'}))
-        for environ in ({}, {'FF_WEBSITE_CONTROLS': '0'}, {'FF_WEBSITE_CONTROLS': 'yes'}):
+        for environ in ({'FF_WEBSITE_CONTROLS': '0'}, {'FF_WEBSITE_CONTROLS': 'yes'}):
             self.assertFalse(sync_gui.website_controls(environ), environ)
 
 
@@ -216,6 +222,12 @@ class WebsiteWindowTests(ReadyWindow):
     def setUp(self):
         self.enterContext(patch.object(sync_gui, 'WEBSITE_CONTROLS_ENABLED', True))
         super().setUp()
+
+    def test_site_price_auto_download_defaults_to_on(self):
+        self.assertTrue(self.window.site_auto.get())
+        self.window.site_auto.set(False)
+        self.window.site_auto_changed()
+        self.assertFalse(helper.load_json(self.window.folder / 'config.json', {})['site_prices_auto'])
 
     def test_site_code_can_be_recopied_until_approval_and_survives_a_theme_change(self):
         w, site = self.window, sync_gui.site_link
