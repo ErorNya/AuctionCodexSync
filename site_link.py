@@ -19,6 +19,7 @@ computer: the site can tell one character from another but not who they are.
 from __future__ import annotations
 
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 import functools
 import gzip
 import hashlib
@@ -99,8 +100,27 @@ def site_now() -> float:
     return time.time() + _skew
 
 
+def _read_response(resp, limit, transfer):
+    """Track bytes on the wire, including compressed responses. Bound both reads and UI events."""
+    header = resp.headers.get("Content-Length", "")
+    total = int(header) if isinstance(header, str) and header.isdecimal() and len(header) <= 12 else 0
+    if total > limit:
+        raise LinkError("The site response exceeds the download limit")
+    if not transfer or total <= 128 * 1024:
+        return resp.read(limit + 1)
+    data = bytearray()
+    step = max(128 * 1024, total // 25)
+    while len(data) < total:
+        chunk = resp.read(min(step, total - len(data)))
+        if not chunk:
+            raise LinkError("Incomplete price download")
+        data.extend(chunk)
+        transfer(100 * len(data) // total)
+    return data
+
+
 def _call(site: str, path: str, body=None, token: str | None = None, agent: str = "ForeverFlipSync",
-          timeout: int = 60) -> dict:
+          timeout: int = 60, transfer=None) -> dict:
     address = urllib.parse.urlsplit(site)
     if address.scheme != "https" and not (address.scheme == "http" and address.hostname in {"127.0.0.1", "localhost", "::1"}):
         raise LinkError("The site connection needs HTTPS")
@@ -119,7 +139,7 @@ def _call(site: str, path: str, body=None, token: str | None = None, agent: str 
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             _measure(resp.headers.get("Date"))
             limit = (ffscan.PRICE_LIMIT if feed else 0) + 2 * 1024 * 1024
-            data = resp.read(limit + 1)
+            data = _read_response(resp, limit, transfer)
             if feed and len(data) <= limit and resp.headers.get("Content-Encoding", "").lower() == "gzip":
                 try:
                     with gzip.GzipFile(fileobj=io.BytesIO(data)) as stream:
@@ -276,13 +296,18 @@ def merge_packs(texts: list[str]) -> str:
 
 
 @functools.lru_cache(maxsize=3)
-def _validated(text, allowed):
-    return ffscan.read_price_pack(text, allowed)
+def _validated(text):
+    return ffscan.read_price_pack(text)
 
 
 def _prices(text, allowed=None):
-    if isinstance(text, str) and len(text) <= 8 * 1024 * 1024:
-        return _validated(text, frozenset(allowed) if allowed is not None else None)
+    if isinstance(text, str) and len(text) <= min(8 * 1024 * 1024, ffscan.PRICE_LIMIT):
+        # The installed file can be identical to a download. Check the requested
+        # houses on every use, even if the bytes have already passed validation.
+        rows = _validated(text)
+        if allowed is not None and not rows.keys() <= allowed:
+            raise ValueError("Unexpected site auction house")
+        return rows
     return ffscan.read_price_pack(text, allowed)
 
 
@@ -308,7 +333,8 @@ def _price_cache(path, allowed):
 def _installed_prices(path):
     if path.is_file() and path.stat().st_size <= 3 * ffscan.PRICE_LIMIT:
         try:
-            return ffscan.read_price_pack(path.read_text(encoding="utf-8"), installed=True)
+            text = path.read_text(encoding="utf-8")
+            return _prices(text) if len(text) <= ffscan.PRICE_LIMIT else ffscan.read_price_pack(text, installed=True)
         except ValueError:
             pass
     return {}
@@ -392,39 +418,89 @@ def write_official(game: pathlib.Path, packs: list[dict]) -> None:
     _write(folder / "ForeverFlip_Official.toc", OFFICIAL_TOC)
 
 
+def _signature(files):
+    return [[st.st_size, st.st_mtime_ns] for st in (f.stat() for f in files if f.is_file())]
+
+
 def free_prices(game: pathlib.Path, site: str, scopes: set[str], agent: str = "ForeverFlipSync",
-                progress=None) -> dict:
+                progress=None, *, report=None) -> dict:
     """Seven days of prices for the player's auction houses with no account (the public build's
     Get 7 day prices). A newer pack already installed for a house is kept. Returns {houses, at}."""
     progress = progress or (lambda _message: None)
     scopes_by_house = {house_of(s): site_scope(s) for s in scopes if house_of(s)}
     if not scopes_by_house:
         raise LinkError("No character market found in WTF/Account. Log in with Forever Flip and use /reload first")
-    received = []
-    for (region, house), scope in sorted(scopes_by_house.items(), key=lambda kv: (kv[1].endswith("-Neutral"), kv[0])):
-        if any(scope in pack for pack in received):
-            continue  # a faction pack already carried its neutral house
+
+    folder = game / "Interface" / "AddOns" / "ForeverFlip_Official"
+    data, toc = folder / "Data.lua", folder / "ForeverFlip_Official.toc"
+    files = data, toc
+    before = _signature(files)
+    installed = _installed_prices(data)
+
+    def download(key):
+        region, house = key
+        scope = scopes_by_house[key]
         progress(f"Downloading {scope} prices…")
-        query = urllib.parse.urlencode({"region": region, "house": house})
+        allowed = {scope, scope.rsplit("-", 1)[0] + "-Neutral"}
+        params = {"region": region, "house": house}
+        prior = {name: installed[name] for name in sorted(allowed) if name in installed}
+        if scope in prior:
+            # Only validated rows of this public market enter the comparison.
+            params["digest"] = hashlib.sha256(merged_prices([prior]).encode()).hexdigest()
+        query = urllib.parse.urlencode(params)
         try:
-            feed = _call(site, "/api/sync/free?" + query, agent=agent, timeout=120)
+            feed = _call(site, "/api/sync/free?" + query, agent=agent, timeout=120,
+                         transfer=lambda pct: progress(f"Downloading {scope} prices… {pct}%"))
         except LinkError as exc:
             if "answered 404" in str(exc):
-                continue
+                return {}
             raise
-        if feed.get("scope", scope) != scope:
+        if feed.get("scope", scope) != scope or feed.get("region", region) != region or feed.get("house", house) != house:
             raise LinkError("The site returned a different auction house")
-        pack = _prices(feed.get("official"), {scope, scope.rsplit("-", 1)[0] + "-Neutral"})
-        if scope not in pack or pack[scope][0] > site_now() + 600:
+        progress(f"Checking {scope} prices…")
+        if "unchanged" in feed:
+            if "digest" not in params or feed["unchanged"] != params["digest"] or "official" in feed:
+                raise LinkError("The site could not confirm the requested price snapshot")
+            pack = prior
+        else:
+            pack = _prices(feed.get("official"), allowed)
+        if scope not in pack:
             raise LinkError("The site price pack is missing the requested auction house")
-        received.append(pack)
-    if not received:
+        newest = max(row[0] for row in pack.values())
+        if newest != feed.get("at") or newest > site_now() + 600:
+            raise LinkError("Inconsistent site price timestamp")
+        return pack
+
+    # Fetch independent houses together. A faction may supply its neutral
+    # house, so wait for all factions before asking for any missing ones.
+    received = []
+    for neutral in (False, True):
+        pending = [key for key, name in sorted(scopes_by_house.items())
+                   if name.endswith("-Neutral") == neutral and not any(name in p for p in received)]
+        if len(pending) > 1:
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                received.extend(pool.map(download, pending))
+        elif pending:
+            received.append(download(pending[0]))
+    downloaded = latest_prices(received)
+    if not downloaded:
         raise LinkError("No site prices are available for your auction houses yet")
-    installed = _installed_prices(game / "Interface" / "AddOns" / "ForeverFlip_Official" / "Data.lua")
-    packs = [installed, *received] if installed else received
-    write_official(game, packs)
-    kept = latest_prices(received)
-    return {"houses": len(kept), "at": max(row[0] for row in kept.values())}
+    if _signature(files) != before:
+        raise LinkError("The installed prices changed during the download. Try again.")
+    kept = latest_prices([installed, downloaded])
+    # A linked account may already have the hourly history for this same snapshot.
+    for name, row in downloaded.items():
+        old = installed.get(name)
+        if old and row[0] == old[0] and "//" in old[1] and "//" not in row[1]:
+            kept[name] = old
+    changed = kept != installed or not toc.is_file() or toc.read_bytes() != OFFICIAL_TOC.encode()
+    if changed:
+        progress("Saving prices…")
+        write_official(game, [kept])
+    if report is not None:
+        report.update(installed=changed, price_times={name: kept[name][0] for name in downloaded},
+                      price_counts={name: kept[name][1].count(";") + 1 for name in downloaded})
+    return {"houses": len(downloaded), "at": max(row[0] for row in downloaded.values())}
 
 
 # The journal back to the site
@@ -473,10 +549,11 @@ def _context(e: dict) -> dict:
     return out
 
 
-def profiles(text: str, key: bytes) -> list[dict]:
+def profiles(text: str, key: bytes, *, chars=None) -> list[dict]:
     """Each character's class, level, faction, professions and gold by day, under its number only.
     Character names stay on this computer."""
-    chars = ffscan.saved_section(text, "chars")
+    if chars is None:
+        chars = read_chars(text)
     gold = ffscan.saved_section(text, "gold")
     out = []
     for owner, char in sorted(chars.items()) if isinstance(chars, dict) else ():
@@ -589,12 +666,13 @@ def listing_snapshots(chars, key, now):
             yield packet
 
 
-def _send_profiles(site, token, agent, link, path, key) -> None:
+def _send_profiles(site, token, agent, link, path, key, *, rows=None) -> None:
     """Characters go up when they change. A site without the profile route is left alone."""
-    try:
-        rows = profiles(path.read_text(encoding="utf-8", errors="replace"), key)
-    except (OSError, ffscan.LuaError):
-        return
+    if rows is None:
+        try:
+            rows = profiles(path.read_text(encoding="utf-8", errors="replace"), key)
+        except (OSError, ffscan.LuaError):
+            return
     if not rows:
         return
     stamp = hashlib.sha256(json.dumps(rows, sort_keys=True).encode("utf-8")).hexdigest()[:16]
@@ -614,7 +692,7 @@ def _send_profiles(site, token, agent, link, path, key) -> None:
 
 def exchange(game: pathlib.Path, folder: pathlib.Path, site: str, token: str, state: dict, scopes: set[str],
              saved_files: list[pathlib.Path], agent: str = "ForeverFlipSync", *, prices_only=False,
-             progress=None) -> dict:
+             progress=None, price_report=None) -> dict:
     """Prices and plans in, journal out. Returns what happened, for the window:
     {houses, official, plans, sent}. Raises SignedOut or LinkError."""
     progress = progress or (lambda _message: None)
@@ -635,9 +713,7 @@ def exchange(game: pathlib.Path, folder: pathlib.Path, site: str, token: str, st
     packs = pathlib.Path(folder) / PACKS
     official = game / "Interface" / "AddOns" / "ForeverFlip_Official"
     files = (official / "Data.lua", official / "ForeverFlip_Official.toc")
-    def signature():
-        return [[st.st_size, st.st_mtime_ns] for st in (f.stat() for f in files if f.is_file())]
-    before = signature()
+    before = _signature(files)
     prices, plans, sells, fresh = [], [], [], False
     missing = []
     tracking, generation = False, 0
@@ -646,10 +722,10 @@ def exchange(game: pathlib.Path, folder: pathlib.Path, site: str, token: str, st
     locked = False
     for region, house in houses:
         scope = scopes_by_house[region, house]
-        progress(f"Downloading {scope} prices…")
         bundled = max((prior[scope][0] for prior in prices if scope in prior), default=0)
         if prices_only and bundled:
             continue
+        progress(f"Downloading {scope} prices…")
         allowed = {scope, scope.rsplit("-", 1)[0] + "-Neutral"}
         key = f"{region}-{house}"
         cached = packs / f"{key}.lua"
@@ -676,9 +752,13 @@ def exchange(game: pathlib.Path, folder: pathlib.Path, site: str, token: str, st
         query = urllib.parse.urlencode(params)
         # A first month of prices can take several minutes to prepare on a busy house.
         # Retry only that read. A pending response must never replace a complete pack.
+        def transfer(pct, name=scope):
+            progress(f"Downloading {name} prices… {pct}%")
+
         started = time.monotonic()
         while True:
-            feed = _call(site, "/api/sync/feed?" + query, token=token, agent=agent, timeout=120)
+            feed = _call(site, "/api/sync/feed?" + query, token=token, agent=agent, timeout=120,
+                         transfer=transfer)
             if feed.get("scope", scope) != scope or feed.get("region", region) != region or feed.get("house", house) != house:
                 raise LinkError("The site returned a different auction house")
             if feed.get("pending") is not True:
@@ -698,6 +778,7 @@ def exchange(game: pathlib.Path, folder: pathlib.Path, site: str, token: str, st
             pack = None
         elif feed.get("official") is not None:
             current = feed["official"]
+            progress(f"Checking {scope} prices…")
             received = _prices(current, allowed)
             if scope not in received:
                 raise LinkError("The site price pack is missing the requested auction house")
@@ -778,10 +859,11 @@ def exchange(game: pathlib.Path, folder: pathlib.Path, site: str, token: str, st
                 latest.update(keep)
                 times.update((k, row[0]) for k, row in keep.items())
         if rewrite:
-            if before != signature():
+            if before != _signature(files):
                 raise LinkError("The installed prices changed during the download. Try again.")
+            progress("Saving prices…")
             write_official(game, prices)
-            link.update(written=written, files=signature())
+            link.update(written=written, files=_signature(files))
             installed = True
         counts = link.get("price_counts")
         if (rewrite or not isinstance(counts, dict) or counts.keys() != times.keys()
@@ -789,6 +871,8 @@ def exchange(game: pathlib.Path, folder: pathlib.Path, site: str, token: str, st
             link["price_counts"] = {name: row[1].count(";") + 1 for name, row in latest.items()
                                     if times.get(name) == row[0]}
         link["price_times"] = times
+        if price_report is not None:
+            price_report.update(houses=len(times), at=max(times.values()), installed=installed)
     link.update(price_check=now, pack_locked=locked)
     if prices_only:
         if not prices:
@@ -825,7 +909,14 @@ def exchange(game: pathlib.Path, folder: pathlib.Path, site: str, token: str, st
             listings_due = tracking and link.get("listing_read", {}).get(str(path)) != listing_mark
             if journal_done and not listings_due:
                 continue
-            chars = read_chars(path.read_text(encoding="utf-8", errors="replace"))
+            # Use one saved file for the journal and profile, even if WoW saves again during upload.
+            saved = path.read_text(encoding="utf-8", errors="replace")
+            chars = read_chars(saved)
+            try:
+                characters = profiles(saved, key, chars=chars) if not journal_done else []
+            except ffscan.LuaError:
+                characters = []  # A broken gold history should not hold up the journal.
+            del saved
         except (OSError, ffscan.LuaError):
             continue
         if not journal_done:
@@ -837,7 +928,7 @@ def exchange(game: pathlib.Path, folder: pathlib.Path, site: str, token: str, st
                 sent[owner] = max(sent.get(owner, 0), at)
             sent_total += len(rows)
             link.setdefault("read", {})[str(path)] = [*mark, JOURNAL_VERSION]
-            _send_profiles(site, token, agent, link, path, key)
+            _send_profiles(site, token, agent, link, path, key, rows=characters)
         if listings_due:
             for snapshot in listing_snapshots(chars, key, now):
                 ack = _call(site, "/api/sync/listings", snapshot, token=token, agent=agent, timeout=120)

@@ -590,6 +590,23 @@ PRICE_SALES = re.compile(PRICE_KEY + r",[0-9a-z]{1,8},[0-9a-z]{1,4}")
 PRICE_LIMIT = 48 * 1024 * 1024
 
 
+def _ordered_history(length, fields, prefix=""):
+    # One optional record per age enforces the same increasing order as the
+    # numeric reader, including gaps. Each age uses one base-36 digit.
+    return "".join(rf"(?:{prefix}{age}\.{fields}/)?" for age in DIGITS[:length])
+
+
+# Most rows fit these narrower bounds (36**7 < 10**12 and 36**5 < 10**9).
+# Match a whole month at once. Larger numbers and padded fields still take
+# the full numeric checks below, including the upper bounds.
+_SHORT_PRICE = r"[1-9a-z][0-9a-z]{0,6}"
+_SHORT_COUNT = r"[0-9a-z]{1,5}"
+_DAY_FIELDS = rf"{_SHORT_PRICE}\.{_SHORT_PRICE}\.{_SHORT_COUNT}\.{_SHORT_COUNT}"
+_DAY_SERIES = {n: re.compile(_ordered_history(n, _DAY_FIELDS)) for n in (7, HISTORY_DAYS)}
+_HOUR_SERIES = re.compile(_ordered_history(HISTORY_HOURS, r"[1-9a-z][0-9a-z]{0,4}", r"sh\.") +
+                          _ordered_history(HISTORY_HOURS, _SHORT_PRICE))
+
+
 def site_scope(scope: str) -> str | None:
     """Map a supported Forever realm to its site house, including the addon's Hardcore suffix."""
     if not isinstance(scope, str):
@@ -616,6 +633,8 @@ def _price_values(data, history, version):
         return False
     last = -1
     day_limit = HISTORY_DAYS if version == "FF3" else 7
+    if days and _DAY_SERIES[day_limit].fullmatch(days + "/"):
+        days = ""
     for day in days.split("/") if days else ():
         if not PRICE_DAY.fullmatch(day):
             return False
@@ -623,16 +642,18 @@ def _price_values(data, history, version):
         if not (last < offset < day_limit and 0 < low <= 10**12 and 0 < price <= 10**12 and count <= 10**9 and sold <= 10**9):
             return False
         last = offset
+    if hours.startswith("fc."):
+        first, slash, hours = hours.partition("/")
+        forecast = PRICE_FORECAST.fullmatch(first)
+        if not forecast or (slash and not hours):
+            return False
+        rate, chance, watched = (int(field, 36) for field in forecast.groups())
+        if not (rate <= 10**13 and chance <= 10**6 and 0 < watched <= 10**7):
+            return False
+    if not hours or _HOUR_SERIES.fullmatch(hours + "/"):
+        return True
     last = last_sale = -1
-    for index, hour in enumerate(hours.split("/") if hours else ()):
-        if index == 0 and hour.startswith("fc."):
-            forecast = PRICE_FORECAST.fullmatch(hour)
-            if not forecast:
-                return False
-            rate, chance, watched = (int(field, 36) for field in forecast.groups())
-            if not (rate <= 10**13 and chance <= 10**6 and 0 < watched <= 10**7):
-                return False
-            continue
+    for hour in hours.split("/"):
         if last == -1 and hour.startswith("sh."):
             sale = PRICE_SOLD.fullmatch(hour)
             if not sale:

@@ -73,7 +73,8 @@ class TrayWindowTests(ReadyWindow):
                 w.set_busy(busy)
                 w.refresh_site_state()
                 self.assertTrue(w.site_button.disabled)
-                self.assertEqual(w.site_button.text, 'Coming Soon')
+                self.assertEqual(w.site_button.text, 'Unavailable')
+                self.assertIn('Get 7 day prices', w.site_text.get())
                 self.assertEqual(w.prices_button.text, 'Get 7 day prices [Beta]')
                 self.assertEqual(w.prices_button.disabled, busy)
             w.site_in_or_out()
@@ -81,6 +82,42 @@ class TrayWindowTests(ReadyWindow):
             thread.assert_not_called()
             w.prices_button.click()
             thread.assert_called_once()
+
+    def test_public_price_download_is_visible_in_the_table_and_summary(self):
+        w = self.window
+        home, neutral = 'EU Normal-Alliance', 'EU Normal-Neutral'
+        scopes = {home: 120, neutral: 100}
+        body = helper.ffscan.price_file([f'FF3|{key}|{helper.ffscan.enc36(at)}|c:1,a,9,1,'
+                                         for key, at in scopes.items()], scopes, {})
+        w.game = w.folder / '_forever_'
+        w.refresh_site_state()
+
+        def labels(widget):
+            for child in widget.winfo_children():
+                if child.winfo_class() == 'Label':
+                    yield child.cget('text')
+                yield from labels(child)
+
+        w.exchange.fit(w.s(710))
+        self.assertIn('No prices downloaded yet', list(labels(w.exchange)))
+        with patch.object(sync_gui.threading, 'Thread') as thread, \
+                patch.object(helper, 'my_scopes', return_value=set(scopes)), \
+                patch.object(sync_gui.site_link, '_call', return_value={'official': body, 'at': 120}):
+            w.prices_button.click()
+            thread.call_args.kwargs['target']()
+            self.pump()
+        for width in (710, 320):
+            w.exchange.fit(w.s(width))
+            visible = list(labels(w.exchange))
+            self.assertIn('Price download', visible)
+            self.assertIn('7-day prices', visible)
+            self.assertNotIn('Coming Soon', visible)
+            self.assertNotIn('Website', visible)
+            self.assertTrue(any('Installed · 2 prices · 2 auction houses' in line for line in visible))
+        w.price_result.set('')
+        w.show_community()
+        w.exchange.fit(w.s(710))
+        self.assertTrue(any('Installed · 2 prices' in line for line in labels(w.exchange)))
 
     def test_the_status_ring_turns_while_busy(self):
         w = self.window

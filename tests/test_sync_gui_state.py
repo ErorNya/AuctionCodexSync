@@ -10,6 +10,16 @@ import sync_gui
 
 
 class GuiStateTests(unittest.TestCase):
+    def test_summary_handles_existing_snapshots_errors_and_empty_downloads(self):
+        report = {'markets': {'home': {'price_time': '19.12 11:02', 'prices': 27651},
+                              'neutral': {'price_time': '19.12 11:02', 'prices': 6075}}}
+        self.assertEqual(sync_gui.website_summary(report), 'Saved · 33,726 prices · 2 auction houses')
+        report.update(website='error · offline', website_notice='unavailable on this account')
+        self.assertEqual(sync_gui.website_summary(report), 'error · offline')
+        self.assertEqual(sync_gui.website_summary(report, 'Up to date'), 'Up to date')
+        self.assertEqual(sync_gui.status_tone(sync_gui.website_summary({})), 'muted')
+        self.assertEqual(sync_gui.status_tone('Prices not downloaded'), 'danger')
+
     def test_moved_install_requires_selection_and_explicit_paths_are_never_replaced(self):
         old = 'Old/_forever_'
         new = pathlib.Path('New/_forever_')
@@ -80,13 +90,15 @@ class GuiStateTests(unittest.TestCase):
                                  auto=Mock(get=Mock(return_value=False)), next_prices=0.0,
                                  site_prices_due=Mock(return_value=True), download_site_prices=Mock(),
                                  root=Mock(), poll=Mock())
-        with patch.object(sync_gui, 'WEBSITE_CONTROLS_ENABLED', True),                 patch.object(sync_gui.time, 'monotonic', return_value=1000):
+        with patch.object(sync_gui, 'WEBSITE_CONTROLS_ENABLED', True), \
+                patch.object(sync_gui.time, 'monotonic', return_value=1000):
             sync_gui.SyncWindow.poll(window)
             sync_gui.SyncWindow.poll(window)
         window.download_site_prices.assert_called_once_with()
         self.assertEqual(window.next_prices, 1600)
 
     def test_automatic_site_prices_wait_while_automatic_sync_brings_them(self):
+        self.enterContext(patch.object(sync_gui, 'WEBSITE_CONTROLS_ENABLED', True))
         core = SimpleNamespace(site_prices_due=Mock(return_value=True))
         window = SimpleNamespace(site_auto=Mock(get=Mock(return_value=True)), site_linked=True,
                                  game=pathlib.Path('game'), auto=Mock(get=Mock(return_value=True)),
@@ -96,6 +108,27 @@ class GuiStateTests(unittest.TestCase):
         self.assertTrue(sync_gui.SyncWindow.site_prices_due(window))
         window.site_auto.get.return_value = False
         self.assertFalse(sync_gui.SyncWindow.site_prices_due(window))
+
+    def test_public_build_can_download_seven_day_prices_automatically(self):
+        core = SimpleNamespace(site_prices_due=Mock(return_value=True))
+        window = SimpleNamespace(site_auto=Mock(get=Mock(return_value=True)), site_linked=False,
+                                 game=pathlib.Path('game'), auto=Mock(get=Mock(return_value=True)),
+                                 busy=False, site_running=False, session=SimpleNamespace(state={}), core=core)
+        with patch.object(sync_gui, 'WEBSITE_CONTROLS_ENABLED', False):
+            self.assertTrue(sync_gui.SyncWindow.site_prices_due(window))
+
+    def test_public_poll_starts_the_free_price_download(self):
+        window = SimpleNamespace(events=queue.Queue(), updating=False, closing=False, game=pathlib.Path('game'),
+                                 next_update=float('inf'), next_check=float('inf'), busy=False,
+                                 auto=Mock(get=Mock(return_value=True)), next_prices=0.0,
+                                 site_prices_due=Mock(return_value=True), download_free_prices=Mock(),
+                                 download_site_prices=Mock(), root=Mock(), poll=Mock())
+        with patch.object(sync_gui, 'WEBSITE_CONTROLS_ENABLED', False), \
+                patch.object(sync_gui.time, 'monotonic', return_value=1000):
+            sync_gui.SyncWindow.poll(window)
+        window.download_free_prices.assert_called_once_with()
+        window.download_site_prices.assert_not_called()
+        self.assertEqual(window.next_prices, 1600)
 
     def test_title_icon_uses_photos_without_ico_overriding_them(self):
         root, images = Mock(), Mock()

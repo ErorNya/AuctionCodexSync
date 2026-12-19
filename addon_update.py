@@ -16,6 +16,7 @@ import json
 import pathlib
 import re
 import shutil
+import threading
 import time
 import urllib.request
 import zipfile
@@ -94,7 +95,26 @@ def installed_version(game: pathlib.Path) -> str | None:
     return version if parse_version(version) else None
 
 
+_release_lock = threading.Lock()
+_recent_releases = None
+
+
 def fetch_releases(repo: str, agent: str, token: str | None = None) -> list[dict]:
+    """Share the public list across startup checks for Sync, the addon and the first sync."""
+    global _recent_releases
+    if token:
+        return _request_releases(repo, agent, token)
+    with _release_lock:
+        if _recent_releases:
+            key, until, releases = _recent_releases
+            if key == (repo, agent) and time.monotonic() < until:
+                return releases
+        releases = _request_releases(repo, agent, None)
+        _recent_releases = (repo, agent), time.monotonic() + 10, releases
+        return releases
+
+
+def _request_releases(repo, agent, token):
     req = urllib.request.Request(f"https://api.github.com/repos/{repo}/releases?per_page=30")
     req.add_header("Accept", "application/vnd.github+json")
     req.add_header("User-Agent", agent)

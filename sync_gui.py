@@ -23,6 +23,7 @@ import addon_update
 import autostart
 import edition
 import github_login
+import installer
 import site_link
 import single_instance
 import smooth
@@ -650,7 +651,7 @@ def capital(text):
 def market_rows(report, linked):
     """Match the two feeds by house, including the addon's ' (HC)' spelling for Hardcore."""
     rows = {}
-    missing = 'No snapshot' if linked else 'Not linked'
+    missing = 'No snapshot' if linked or not WEBSITE_CONTROLS_ENABLED else 'Not linked'
     if linked and report.get('website_notice') == 'unavailable on this account':
         missing = 'Unavailable'
     for scope, market in report.get('markets', {}).items():
@@ -667,18 +668,41 @@ def market_rows(report, linked):
     return list(rows.values())
 
 
+def website_summary(report: dict, price_result: str = '') -> str:
+    """Prefer the current transfer, then the saved result, including pre-upgrade snapshots."""
+    if price_result:
+        return price_result
+    website = report.get('website', '')
+    if website.lower().startswith('error'):
+        return website
+    if report.get('website_notice') or website:
+        return report.get('website_notice') or website
+    snapshots = [row for row in report.get('markets', {}).values() if row.get('price_time')]
+    if snapshots:
+        houses = 'auction house' if len(snapshots) == 1 else 'auction houses'
+        counts = [row.get('prices') for row in snapshots]
+        detail = ''
+        if all(counts):
+            total = sum(counts)
+            detail = '1 price · ' if total == 1 else f'{total:,} prices · '
+        return f'Saved · {detail}{len(snapshots)} {houses}'
+    return 'No prices downloaded yet'
+
+
 # The words that give a state its tone, the most urgent first.
 TONE_WORDS = (
-    ('danger', ('error', 'refused', 'could not', 'failed', 'unavailable')),
+    ('danger', ('error', 'refused', 'could not', 'failed', 'unavailable', 'not downloaded')),
     ('warning', ('older than', 'restart', '/reload', 'available', 'is out', 'awaiting', 'yours not published',
                  'development copy')),
-    ('success', ('up to date', 'downloaded', 'updated')),
+    ('success', ('up to date', 'downloaded', 'updated', 'installed')),
 )
 
 
 def status_tone(text):
     """The palette's name for the tone of a state: danger, warning, success, or muted."""
     low = text.lower()
+    if low.startswith('no prices downloaded'):
+        return 'muted'
     for tone, words in TONE_WORDS:
         if any(word in low for word in words):
             return tone
@@ -687,6 +711,32 @@ def status_tone(text):
 
 def status_colour(text):
     return getattr(C, status_tone(text))
+
+
+def progress_fraction(message: str, previous: float = 0.0) -> float:
+    """Return a conservative visual position for a sync stage.
+
+    A byte percentage only describes the current market. The overall strip
+    also reserves room for validation and saving, and never goes backwards.
+    """
+    low = str(message or '').lower()
+    stage = 0.04
+    if 'uploading' in low:
+        stage = 0.18
+    elif 'downloading' in low and 'community' in low:
+        stage = 0.30
+    elif 'downloading' in low and 'prices' in low:
+        stage = 0.46
+        percent = low.rpartition(' ')[2]
+        if percent.endswith('%') and percent[:-1].isdecimal():
+            stage += 0.30 * min(100, int(percent[:-1])) / 100
+    elif 'preparing' in low:
+        stage = 0.60
+    elif 'checking' in low and 'prices' in low:
+        stage = 0.80
+    elif 'saving' in low and 'prices' in low:
+        stage = 0.92
+    return max(0.0, min(1.0, max(float(previous or 0.0), stage)))
 
 
 def fit(font, text: str, width: int) -> str:
@@ -863,18 +913,7 @@ class ExchangeView(tk.Frame):
                 tk.Label(cell, text=alert, font=f['column'], fg=status_colour(alert), bg=C.panel).grid(
                     row=int(stack), column=0 if stack else 1, sticky='w', padx=(s(8) if message and not stack else 0, 0))
 
-        notice = report.get('website_notice', '')
-        website = report.get('website', '')
-        if not WEBSITE_CONTROLS_ENABLED:
-            result('Website', 'Coming Soon')
-        elif win.price_result.get():
-            result('Website', win.price_result.get())
-        elif not linked:
-            result('Website', 'Sign in for hourly prices and history')
-        elif website or notice:
-            result('Website', website if website.startswith('error') else notice or website)
-        else:
-            result('Website', 'No prices downloaded yet')
+        result('Price download', website_summary(report, win.price_result.get()))
         result('GitHub', report.get('github_error') or report.get('github_notice') or win.last_sync.get())
         uploads = report.get('uploads', [])
         if uploads:
@@ -904,14 +943,15 @@ class ExchangeView(tk.Frame):
 
         if not compact:
             cell(0, 0, 'Auction house', 'column', C.muted, True)
-            cell(0, 1, 'Website · Hourly prices', 'column', C.accent_text, True, 2)
+            cell(0, 1, 'Website · Hourly prices' if WEBSITE_CONTROLS_ENABLED else '7-day prices',
+                 'column', C.accent_text, True, 2)
             cell(0, 3, 'GitHub · Community scans', 'column', C.accent_text, True)
         for index, (house, price, snapshot, scans) in enumerate(rows):
             ink = C.text if snapshot else status_colour(price)
             if compact:
                 row = index * 3
                 cell(row, 0, house, 'bold', C.text, True, 2)
-                cell(row + 1, 0, 'Website', 'column', C.accent_text)
+                cell(row + 1, 0, 'Website' if WEBSITE_CONTROLS_ENABLED else '7-day prices', 'column', C.accent_text)
                 cell(row + 1, 1, price + (' · ' + snapshot if snapshot else ''), 'body', ink)
                 cell(row + 2, 0, 'GitHub', 'column', C.accent_text)
                 cell(row + 2, 1, scans, 'body', status_colour(scans))
@@ -923,12 +963,132 @@ class ExchangeView(tk.Frame):
                 cell(row, 3, scans, 'body', status_colour(scans))
 
 
+class InstallDialog:
+    """Local setup, available both before the first run and from Settings."""
+
+    def __init__(self, window, *, standalone=False):
+        self.window, self.standalone = window, standalone
+        self.running = False
+        self.answers = queue.Queue()
+        source = self_update.running_executable()
+        base = pathlib.Path(os.environ.get('LOCALAPPDATA') or pathlib.Path.home())
+        self.defaults = {'full': base / 'Programs' / 'ForeverFlipSync',
+                         'portable': (source.parent if source else pathlib.Path.home()) / 'ForeverFlipSync'}
+        self.mode = tk.StringVar(window, 'full')
+        self.path = tk.StringVar(window, str(self.defaults['full']))
+        window.title('Install Forever Flip Sync')
+        window.configure(bg=C.panel)
+        window.resizable(False, False)
+        window.protocol('WM_DELETE_WINDOW', self.close)
+        window.bind('<Escape>', lambda _: self.close())
+        s = Scale(window)
+        f = fonts(window, s)
+        body = tk.Frame(window, bg=C.panel, padx=s(22), pady=s(20))
+        body.pack(fill='both', expand=True)
+        tk.Label(body, text='Install Forever Flip Sync', font=f['product'], fg=C.text, bg=C.panel).pack(anchor='w')
+        self.inputs = []
+        for key, title, detail in (
+                ('full', 'Full installation', 'Keep settings in Windows AppData. Add a Start menu shortcut and uninstaller.'),
+                ('portable', 'Portable', 'Keep settings in the data folder beside the app. No shortcuts.')):
+            option = tk.Radiobutton(body, text=title, variable=self.mode, value=key, command=self.change_mode,
+                                    font=f['bold'], bg=C.panel, fg=C.text, selectcolor=C.surface,
+                                    activebackground=C.panel, activeforeground=C.accent_text, cursor='hand2')
+            option.pack(anchor='w', pady=(s(12), 0))
+            self.inputs.append(option)
+            tk.Label(body, text=detail, wraplength=s(422), justify='left', font=f['hint'],
+                     bg=C.panel, fg=C.muted).pack(anchor='w', padx=(s(24), 0))
+        tk.Label(body, text='Destination folder', font=f['bold'], bg=C.panel, fg=C.text).pack(
+            anchor='w', pady=(s(16), s(6)))
+        line = tk.Frame(body, bg=C.panel)
+        line.pack(fill='x')
+        entry = tk.Entry(line, textvariable=self.path, width=36, font=f['body'], fg=C.text, bg=C.surface,
+                         insertbackground=C.text, relief='flat', highlightthickness=1,
+                         highlightbackground=C.control_edge, highlightcolor=C.focus)
+        entry.pack(side='left', expand=True, fill='x', ipady=s(7))
+        browse = RoundButton(line, 'Browse…', self.browse, f['button'], s, width=s(94))
+        browse.pack(side='right', padx=(s(10), 0))
+        self.inputs.extend((entry, browse))
+        self.note = tk.Label(body, text='Choose a separate folder for this copy.', wraplength=s(450),
+                             justify='left', font=f['hint'], bg=C.panel, fg=C.muted)
+        self.note.pack(anchor='w', pady=(s(6), s(16)))
+        actions = tk.Frame(body, bg=C.panel)
+        actions.pack(fill='x')
+        self.submit = RoundButton(actions, 'Install', self.start, f['button'], s, primary=True)
+        self.submit.pack(side='right')
+        self.cancel = RoundButton(actions, 'Cancel', self.close, f['button'], s, width=s(94))
+        self.cancel.pack(side='right', padx=(0, s(10)))
+        theme.set_title_bar(window, C.dark)
+        if not standalone:
+            window.transient(window.master)
+            window.grab_set()
+
+    def change_mode(self):
+        if self.path.get() in map(str, self.defaults.values()):
+            self.path.set(str(self.defaults[self.mode.get()]))
+
+    def browse(self):
+        current = pathlib.Path(self.path.get())
+        selected = filedialog.askdirectory(title='Choose the Sync folder', parent=self.window,
+                                           initialdir=current if current.is_dir() else current.parent)
+        if selected:
+            self.path.set(selected)
+
+    def close(self):
+        if not self.running:
+            self.window.destroy()
+
+    def controls(self, enabled):
+        self.running = not enabled
+        for control in [*self.inputs, self.submit, self.cancel]:
+            if isinstance(control, RoundButton):
+                control.state(['!disabled' if enabled else 'disabled'])
+            else:
+                control.configure(state='normal' if enabled else 'disabled')
+
+    def start(self):
+        if self.running:
+            return
+        mode, destination = self.mode.get(), pathlib.Path(self.path.get().strip())
+        if not destination.is_absolute() or destination == destination.parent:
+            self.note.configure(text='Choose a folder with a full path, including the drive.', fg=C.danger)
+            return
+        self.controls(False)
+        self.note.configure(text='Installing Sync…', fg=C.accent_text)
+
+        def copy_app():
+            try:
+                self.answers.put(installer.install(mode, destination))
+            except (installer.InstallError, OSError, ValueError) as exc:
+                self.answers.put(exc)
+        threading.Thread(target=copy_app, daemon=True).start()
+        self.window.after(50, self.finish)
+
+    def finish(self):
+        try:
+            answer = self.answers.get_nowait()
+        except queue.Empty:
+            self.window.after(50, self.finish)
+            return
+        if isinstance(answer, Exception):
+            self.controls(True)
+            self.note.configure(text=f'Could not install Sync. {answer}', fg=C.danger)
+            return
+        self.running = False
+        self.submit.pack_forget()
+        self.cancel.configure(text='Done')
+        self.cancel.state(['!disabled'])
+        hint = 'Open' if self.standalone else 'Quit this copy from the tray, then open'
+        warning = ' No Start menu shortcut was created.' if answer.mode == 'full' and not answer.shortcut else ''
+        self.note.configure(text=f'Installed.{warning} {hint} {answer.executable}', fg=C.warning if warning else C.success)
+
+
 class SyncWindow:
     instance = None  # launch(): another start asks it to show this window
     failures = 0
 
     def __init__(self, root, args, config, folder, core):
         self.root, self.args, self.config, self.folder, self.core = root, args, config, folder, core
+        self.portable = installer.portable_data_dir() is not None
         self.events = queue.Queue()
         if profiles.migrate(config):  # a single "game" becomes the first of the installations
             try:
@@ -1128,9 +1288,23 @@ class SyncWindow:
         """Rebuild the controls in the current theme, keeping state in the window variables."""
         s, f, img, root = self.s, self.f, self.img, self.root
         root.configure(bg=C.bg)
+        old_progress = getattr(self, 'progress_host', None)
+        if old_progress is not None:
+            old_progress.destroy()
         self.bg = tk.Canvas(root, highlightthickness=0, bd=0, bg=C.bg, yscrollincrement=s(24))
-        self.bg.pack(fill='both', expand=True)
         self.bg.bind('<Configure>', lambda _: self.request_layout())
+        # A thin, always-present strip keeps long downloads visible even when the header has wrapped.
+        self.progress_host = tk.Frame(root, bg=C.bg)
+        self.progress_host.pack(side='bottom', fill='x', padx=s(16))
+        self.bg.pack(fill='both', expand=True)
+        self.progress_text = tk.StringVar(value=getattr(self, 'progress_message', 'Ready'))
+        self.progress_label = tk.Label(self.progress_host, textvariable=self.progress_text, font=f['caption'],
+                                       bg=C.bg, fg=C.page_muted, anchor='w')
+        self.progress_label.pack(fill='x', pady=(0, s(3)))
+        self.progress_bar = tk.Canvas(self.progress_host, height=s(4), bg=C.bg, highlightthickness=0, bd=0)
+        self.progress_bar.pack(fill='x', pady=(0, s(5)))
+        self.progress_bar.bind('<Configure>', lambda _: self.draw_progress())
+        self.draw_progress()
         self.drawn_size = self.header_width = None
         self.panels = []
 
@@ -1182,17 +1356,23 @@ class SyncWindow:
         checks.add(Switch(checks, 'Beta versions', self.beta, self.beta_changed, f['switch'], s))
 
         settings = self.add_panel('settings', 'Settings')
+        if self_update.running_executable():
+            settings.button('Install Sync…', lambda: InstallDialog(tk.Toplevel(self.root)))
         checks = settings.checks()
         self.auto_button = Switch(checks, 'Sync automatically', self.auto, self.options_changed, f['switch'], s)
         self.tray_button = Switch(checks, 'Keep in tray on close', self.tray_on, self.tray_changed, f['switch'], s)
         # Start with Windows: the registry entry is the setting (autostart), so it is read, not saved.
-        self.autostart_on = getattr(self, 'autostart_on', None) or tk.BooleanVar(value=autostart.enabled())
+        self.autostart_on = getattr(self, 'autostart_on', None) or tk.BooleanVar(
+            value=not self.portable and autostart.enabled())
         self.autostart_button = Switch(checks, 'Start in tray with Windows', self.autostart_on,
                                        self.autostart_changed, f['switch'], s)
-        self.site_auto_button = Switch(checks, 'Get site prices automatically', self.site_auto,
+        auto_prices_label = 'Get site prices automatically' if WEBSITE_CONTROLS_ENABLED else 'Get 7-day prices automatically'
+        self.site_auto_button = Switch(checks, auto_prices_label, self.site_auto,
                                        self.site_auto_changed, f['switch'], s)
-        for button in (self.auto_button, self.site_auto_button, self.tray_button, self.autostart_button):
+        for button in (self.auto_button, self.site_auto_button, self.tray_button):
             checks.add(button)
+        if not self.portable:
+            checks.add(self.autostart_button)
         if not tray.available():
             self.tray_button.state(['disabled'])
         if not autostart.available():
@@ -1487,7 +1667,10 @@ class SyncWindow:
             self.draw_background(w, max(total, view))
         c.tag_raise('plate')
         c.tag_raise('header')
-        target = min(total, max(s(320), root.winfo_screenheight() - s(90)))
+        # The progress strip is outside the scrolling canvas, so reserve its height when sizing the
+        # toplevel. Without this, short screens clipped the last strip line or forced a scrollbar.
+        strip = self.progress_host.winfo_reqheight()
+        target = min(total + strip, max(s(320), root.winfo_screenheight() - s(90)))
         mapped = root.winfo_ismapped()
         if total != self.last_total or not mapped:
             self.last_total = total
@@ -1554,6 +1737,19 @@ class SyncWindow:
 
     def set_busy(self, value):
         self.busy = value
+        if value:
+            if getattr(self, 'progress_reset_job', None) is not None:
+                try:
+                    self.root.after_cancel(self.progress_reset_job)
+                except tk.TclError:
+                    pass
+                self.progress_reset_job = None
+            self.progress_value = 0.02
+            self.progress_message = 'Starting sync…'
+        else:
+            self.progress_value = 0.0
+            self.progress_message = 'Ready'
+        self.update_progress_display()
         self.picker.state(['disabled'] if value or self.updating else ['!disabled'])
         self.refresh_share_state()
         self.sync_button.state(['disabled'] if value or not self.game else ['!disabled'])
@@ -1561,10 +1757,62 @@ class SyncWindow:
         if WEBSITE_CONTROLS_ENABLED:
             self.site_button.state(['disabled'] if value and not self.site_running else ['!disabled'])
         else:
-            self.site_button.configure(text='Coming Soon')
+            self.site_button.configure(text='Unavailable')
             self.site_button.state(['disabled'])
         if value:
             self.tone('busy')
+
+    def update_progress_display(self):
+        """Refresh the bottom progress strip when it exists (headless tests may omit the widgets)."""
+        text = getattr(self, 'progress_text', None)
+        if text is not None:
+            text.set(getattr(self, 'progress_message', 'Ready'))
+        if getattr(self, 'progress_bar', None) is not None:
+            self.draw_progress()
+
+    def draw_progress(self):
+        bar = getattr(self, 'progress_bar', None)
+        if bar is None:
+            return
+        try:
+            width, height = bar.winfo_width(), bar.winfo_height()
+            if width < 2 or height < 1:
+                return
+            value = max(0.0, min(1.0, float(getattr(self, 'progress_value', 0.0))))
+            bar.delete('all')
+            bar.create_rectangle(0, 0, width, height, fill=C.control_edge, outline='')
+            if value:
+                bar.create_rectangle(0, 0, max(1, round(width * value)), height,
+                                     fill=C.accent_text if self.busy else C.success, outline='')
+        except tk.TclError:
+            pass
+
+    def update_progress(self, message):
+        """Show a transfer stage and advance the bottom strip without blocking the Tk thread."""
+        self.progress_message = str(message or 'Working…')
+        self.progress_value = progress_fraction(self.progress_message, getattr(self, 'progress_value', 0.0))
+        self.update_progress_display()
+
+    def finish_progress(self, success=True):
+        """Show completion briefly, then return the strip to an idle empty state."""
+        self.progress_value = 1.0 if success else 0.0
+        self.progress_message = 'Complete' if success else 'Ready'
+        self.update_progress_display()
+        old = getattr(self, 'progress_reset_job', None)
+        if old is not None:
+            try:
+                self.root.after_cancel(old)
+            except tk.TclError:
+                pass
+        if success and not getattr(self, 'closing', False):
+            self.progress_reset_job = self.root.after(1200, self.reset_progress)
+
+    def reset_progress(self):
+        self.progress_reset_job = None
+        if not getattr(self, 'busy', False):
+            self.progress_value = 0.0
+            self.progress_message = 'Ready'
+            self.update_progress_display()
 
     # Addon updates
 
@@ -1687,7 +1935,16 @@ class SyncWindow:
             self.tone('warn')
             return
         self.helper_running, self.helper_cancel = True, False
+        if getattr(self, 'progress_reset_job', None) is not None:
+            try:
+                self.root.after_cancel(self.progress_reset_job)
+            except tk.TclError:
+                pass
+            self.progress_reset_job = None
         self.helper_text.set(f'Downloading {addon_update.sync_brand(release["version"])}…')
+        if not self.busy:
+            self.progress_value, self.progress_message = 0.02, 'Downloading Sync update…'
+            self.update_progress_display()
         self.helper_link.configure(text='Cancel')
         agent = f'ForeverFlipSync/{self.core.VERSION}'
 
@@ -1885,9 +2142,9 @@ class SyncWindow:
 
     def refresh_site_state(self):
         if not WEBSITE_CONTROLS_ENABLED:
-            self.site_button.configure(text='Coming Soon')
+            self.site_button.configure(text='Unavailable')
             self.site_button.state(['disabled'])
-            self.site_text.set('Coming Soon')
+            self.site_text.set('Use Get 7 day prices [Beta] under Auction prices')
             self.price_button_state()
             return
         if self.site_running:
@@ -2082,9 +2339,12 @@ class SyncWindow:
             self.tone('warn')
 
     def site_prices_due(self):
-        """The hourly check of "Get site prices automatically", read from the saved state of this game."""
-        # With "Sync automatically" on, each sync already brings the site's new prices.
-        if not (self.site_auto.get() and self.site_linked and self.game) or self.auto.get():
+        """Whether the configured hourly price download should run for this game."""
+        if not (self.site_auto.get() and self.game):
+            return False
+        # A full build's regular sync already brings site prices. Public builds have no
+        # account sync, so their seven-day pack remains eligible while normal sync runs.
+        if WEBSITE_CONTROLS_ENABLED and (not self.site_linked or self.auto.get()):
             return False
         if self.busy or self.site_running:
             return False
@@ -2108,8 +2368,11 @@ class SyncWindow:
                     state = self.core.load_json(path, {})
                     current = self.core.SyncSession(game, self.core.DEFAULT_REPO, state if isinstance(state, dict) else {},
                                                     path, None, False, self.config, download_only=True)
-                result = current.download_free_prices(
-                    progress=lambda message: self.events.put(('sync_progress', message)))
+                try:
+                    result = current.download_free_prices(
+                        progress=lambda message: self.events.put(('sync_progress', message)))
+                finally:
+                    self.events.put(('community', self.core.community_report(current.state)))
                 self.events.put(('prices_done', result))
             except Exception as error:
                 self.events.put(('prices_error', str(error)))
@@ -2247,14 +2510,24 @@ class SyncWindow:
             done, total = value
             if total:
                 self.helper_text.set(f'Downloading… {100 * done // total}%')
+                if not self.busy:
+                    self.progress_message = f'Downloading Sync update… {100 * done // total}%'
+                    self.progress_value = min(1.0, done / total)
+                    self.update_progress_display()
         elif kind == 'helper_done':
             self.helper_running, self.helper_release = False, None
             self.helper_link.pack_forget()
             self.helper_text.set(f'{addon_update.sync_brand(value["version"])} downloaded — restart the app to use it')
+            # The helper download has its own percentage in the update row. Do not leave the
+            # transfer strip pegged at 100% after the executable is handed off for restart.
+            if not self.busy:
+                self.finish_progress(False)
             self.core.log(f'Forever Flip Sync {addon_update.sync_brand(value["version"])} was downloaded and matches its published SHA-256. '
                           'It runs from the next start; your settings stay as they are.')
         elif kind == 'helper_error':
             self.helper_running = False
+            if not self.busy:
+                self.finish_progress(False)
             if self.helper_release:
                 self.helper_link.configure(text='Download')
                 self.helper_text.set(f'{addon_update.sync_brand(self.helper_release["version"])} available'
@@ -2312,6 +2585,7 @@ class SyncWindow:
             self.set_busy(False)
             self.refresh_site_state()
             self.price_result.set(value)
+            self.finish_progress(kind == 'prices_done')
             self.status.set('Site prices ready' if kind == 'prices_done' else 'Site price error')
             self.tone('ok' if kind == 'prices_done' else 'error')
             self.core.log(f'Site prices: {value}')
@@ -2319,6 +2593,7 @@ class SyncWindow:
             self.set_busy(False)
             self.refresh_site_state()
             self.price_result.set('')
+            self.finish_progress(kind == 'synced')
             if kind == 'synced':
                 if value is not None:  # an upload follow-up does not check the community index
                     scans = f'{value:,} {"scan" if value == 1 else "scans"}' if value else 'No scans yet'
@@ -2339,8 +2614,10 @@ class SyncWindow:
                 self.core.log(value)
         elif kind == 'sync_progress':
             if self.busy:
-                self.status.set(value)
-                self.tone('busy')
+                self.update_progress(value)
+                if not value.endswith('%'):
+                    self.status.set(value)
+                    self.tone('busy')
         return False
 
     def poll(self):
@@ -2370,13 +2647,13 @@ class SyncWindow:
             self.flush_log(log_lines)
         if not self.updating and not self.closing and self.game and time.monotonic() >= self.next_update:
             self.start_update()
-        if not self.closing and WEBSITE_CONTROLS_ENABLED and time.monotonic() >= self.next_prices:
+        if not self.closing and time.monotonic() >= self.next_prices:
             self.next_prices = time.monotonic() + 60
             try:
                 if self.site_prices_due():
                     # A failed try saves no check time: wait ten minutes before the next one.
                     self.next_prices = time.monotonic() + 600
-                    self.download_site_prices()
+                    (self.download_site_prices if WEBSITE_CONTROLS_ENABLED else self.download_free_prices)()
             except OSError as error:
                 self.status.set(str(error))
         if not self.busy and not self.closing and self.auto.get() and self.game and time.monotonic() >= self.next_check:
@@ -2421,13 +2698,28 @@ class SyncWindow:
         self.root.destroy()
 
 
-def launch(args, config, folder, core):
+def _set_dpi_awareness():
     if os.name == 'nt':
         try:
             import ctypes
             ctypes.windll.shcore.SetProcessDpiAwareness(1)
         except (AttributeError, OSError):
             pass
+
+
+def launch_setup():
+    """Choose an install folder offline without starting game discovery or Sync."""
+    _set_dpi_awareness()
+    root = tk.Tk()
+    images = window_icons(root, Images(root, Scale(root)))
+    dialog = InstallDialog(root, standalone=True)
+    dialog.icons = images
+    root.mainloop()
+    return 0
+
+
+def launch(args, config, folder, core):
+    _set_dpi_awareness()
     instance = single_instance.Instance()
     if not instance.first:
         if not getattr(args, 'tray', False):  # a start at sign-in stays quiet

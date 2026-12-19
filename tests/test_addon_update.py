@@ -38,6 +38,19 @@ RELEASES = [release('1.2.0-beta.4'), release('1.2.0-beta.3'), release('1.1.0'), 
 
 
 class VersionTests(unittest.TestCase):
+    def test_startup_checks_share_only_recent_public_release_lists(self):
+        with patch.object(au, '_recent_releases', None), patch.object(au.time, 'monotonic', return_value=100) as clock, \
+                patch.object(au, '_request_releases', side_effect=[RELEASES, [], [], [], []]) as request:
+            for _ in range(3):
+                self.assertEqual(au.fetch_releases('o/r', 'Sync'), RELEASES)
+            self.assertEqual(request.call_count, 1)
+            self.assertEqual(au.fetch_releases('o/r', 'Sync', 'private'), [])
+            self.assertEqual(au.fetch_releases('o/r', 'Sync'), RELEASES)
+            clock.return_value += 11
+            self.assertEqual(au.fetch_releases('o/r', 'Sync'), [])
+            au.fetch_releases('o/other', 'Sync')
+            self.assertEqual(request.call_count, 4)
+
     def test_betas_sort_before_their_release(self):
         order = ['1.1.0', '1.2.0-alpha.1', '1.2.0-beta.3', '1.2.0-beta.10', '1.2.0-rc.1', '1.2.0', '1.2.1-beta.1']
         self.assertEqual(sorted(order, key=au.parse_version), order)

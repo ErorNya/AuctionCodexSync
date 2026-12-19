@@ -21,6 +21,9 @@ Usage:
     python foreverflip_sync.py --once          # one sync, then exit
     python foreverflip_sync.py --download-only # never upload
     python foreverflip_sync.py --console --upload # share scans from the command line
+    ForeverFlipSync.exe --setup               # choose a mode and folder offline
+    ForeverFlipSync.exe --install portable --destination FOLDER # install beside its data
+    ForeverFlipSync.exe --install full --destination FOLDER # install with AppData settings
 
 Choose Data sources → GitHub → Sign in or run --login in a console (GitHub's device flow:
 enter the code shown at github.com/login/device). The token is kept encrypted for this Windows user.
@@ -58,6 +61,8 @@ import addon_update  # noqa: E402
 import profiles  # noqa: E402
 import self_update  # noqa: E402
 import single_instance  # noqa: E402
+import installer  # noqa: E402
+import edition  # noqa: E402
 
 # The release this helper ships with; `devflow.py release` writes it with the addon's version.
 VERSION = "3.6.0-beta.4"
@@ -81,6 +86,10 @@ def log(message: str) -> None:
 # Configuration
 
 def config_dir() -> pathlib.Path:
+    portable = installer.portable_data_dir()
+    if portable is not None:
+        portable.mkdir(parents=True, exist_ok=True)
+        return portable
     base = pathlib.Path(os.environ.get("APPDATA") or str(pathlib.Path.home() / ".config"))
     path = base / "ForeverFlipSync"
     path.mkdir(parents=True, exist_ok=True)
@@ -766,6 +775,17 @@ def _price_count(count) -> str:
     return " · 1 price" if count == 1 else f" · {count:,} prices"
 
 
+def _price_result(link, count, at, installed, first):
+    action = "Installed" if installed else "Up to date"
+    houses = "auction house" if count == 1 else "auction houses"
+    counts = link.get("price_counts", {})
+    detail = _price_count(sum(counts.values())) if counts and len(counts) == count else ""
+    # Keep the result across restarts. A reminder to restart WoW belongs to this run only.
+    link["price_result"] = f"{action}{detail} · {count} {houses} · latest {_when(at)}"
+    suffix = ". Restart WoW" if first else ". Use /reload in game" if installed else ""
+    return link["price_result"] + suffix
+
+
 def community_report(state: dict) -> dict:
     """Keep website price snapshots and GitHub scan summaries separate for each raw house key."""
     exchange = state.get("exchange") or {}
@@ -779,6 +799,8 @@ def community_report(state: dict) -> dict:
         report["github_error"] = f"Error {_when(error_at)} · {exchange['error']}"
     if link.get("error") and (link.get("error_at") or 0) >= (link.get("ok_at") or 0):
         report["website"] = f"error {_when(link.get('error_at') or 0)} · {link['error']}"
+    elif link.get("price_result"):
+        report["website"] = link["price_result"]
     elif link.get("ok_at"):
         action = "prices and plans downloaded" if link.get("read_only") else "prices, plans and journal exchanged"
         report["website"] = f"{action} {_when(link['ok_at'])}"
@@ -918,43 +940,51 @@ class SyncSession:
             done = site_link.exchange(self.game, folder, site_link.site_url(self.config), token, self.state,
                                       my_scopes(self.game), [], agent=f"ForeverFlipSync/{VERSION}", prices_only=True,
                                       progress=progress)
+            return _price_result(self.state.setdefault("site", {}), done["houses"], done["at"], done["installed"], first)
         except (site_link.LinkError, HTTPException, OSError, ValueError) as exc:
             raise site_link.LinkError(self.site_failure(folder, exc)) from exc
         finally:
             save_json(self.state_path, self.state)
-        action = "Installed" if done["installed"] else "Up to date"
-        suffix = ". Restart WoW" if first else ". Use /reload in game" if done["installed"] else ""
-        houses = "auction house" if done["houses"] == 1 else "auction houses"
-        counts = self.state.get("site", {}).get("price_counts", {})
-        detail = _price_count(sum(counts.values())) if counts and len(counts) == done["houses"] else ""
-        return f"{action}{detail} · {done['houses']} {houses} · latest {_when(done['at'])}{suffix}"
 
     def download_free_prices(self, progress=None):
         """Get 7 day prices of the public build: no account, the site's seven-day pack."""
         first = not (self.game / "Interface/AddOns/ForeverFlip_Official/ForeverFlip_Official.toc").is_file()
+        report = {}
+        link = self.state.setdefault("site", {})
         try:
             done = site_link.free_prices(self.game, site_link.site_url(self.config), my_scopes(self.game),
-                                         agent=f"ForeverFlipSync/{VERSION}", progress=progress)
-        except (HTTPException, OSError, ValueError) as exc:
+                                         agent=f"ForeverFlipSync/{VERSION}", progress=progress, report=report)
+            installed = report.pop("installed")
+            link.update(report, price_check=int(time.time()), pack_locked=False)
+            link.pop("error", None)
+            return _price_result(link, done["houses"], max(report["price_times"].values()), installed, first)
+        except (site_link.LinkError, HTTPException, OSError, ValueError) as exc:
+            link.update(error=str(exc), error_at=int(time.time()))
             raise site_link.LinkError(f"Prices not downloaded: {exc}") from exc
-        houses = "auction house" if done["houses"] == 1 else "auction houses"
-        suffix = ". Restart WoW" if first else ". Use /reload in game"
-        return f"Installed 7 days of prices · {done['houses']} {houses} · latest {_when(done['at'])}{suffix}"
+        finally:
+            save_json(self.state_path, self.state)
 
     def site_pass(self, progress=None):
         """Prices and plans from the site, the journal back to it, when Sync is linked to the site.
         Return None when unlinked, False on failure, or the exchange summary on success."""
+        if not edition.FULL:
+            return None
         folder = config_dir()
         token = site_link.load_token(folder)
         if not token:
             return None
+        first = not (self.game / "Interface/AddOns/ForeverFlip_Official/ForeverFlip_Official.toc").is_file()
+        report = {}
         try:
             done = site_link.exchange(self.game, folder, site_link.site_url(self.config), token, self.state,
                                       my_scopes(self.game), [] if self.download_only else saved_variable_files(self.game),
-                                      agent=f"ForeverFlipSync/{VERSION}", progress=progress or self._progress)
+                                      agent=f"ForeverFlipSync/{VERSION}", progress=progress or self._progress,
+                                      price_report=report)
         except (site_link.LinkError, HTTPException, OSError, ValueError) as exc:
             log(f"Site: {self.site_failure(folder, exc)}.")
             return False
+        if report:
+            _price_result(self.state["site"], report["houses"], report["at"], report["installed"], first)
         if done["official"]:
             log("Site: new hourly prices for your auction houses. In game, use /reload to read them.")
         if done["sent"]:
@@ -1071,6 +1101,12 @@ def arguments(argv=None):
     parser.add_argument("--self-test", action="store_true", help="check the packaged TLS and GUI runtime without syncing")
     parser.add_argument("--self-test-network", action="store_true", help="also test a public community-index download")
     parser.add_argument("--self-test-report", type=pathlib.Path, help="write the self-test result as JSON")
+    setup = parser.add_mutually_exclusive_group()
+    setup.add_argument("--setup", action="store_true", help="open the offline installation window")
+    setup.add_argument("--install", choices=("portable", "full"), metavar="MODE",
+                       help="install this packaged helper as portable or full")
+    parser.add_argument("--destination", type=pathlib.Path, metavar="FOLDER",
+                        help="destination for --install")
     return parser.parse_args(argv)
 
 
@@ -1125,7 +1161,27 @@ def export_licenses(target):
 
 
 def main(argv=None) -> int:
+    if argv is None and len(sys.argv) == 1 and getattr(sys, 'frozen', False):
+        if pathlib.Path(sys.executable).name.lower() == 'foreverflipsyncsetup.exe':
+            argv = ['--setup']
     args = arguments(argv)
+    if args.destination is not None and not args.install:
+        print("--destination requires --install portable or full", file=sys.stderr)
+        return 2
+    if args.setup:
+        import sync_gui
+        return sync_gui.launch_setup()
+    if args.install:
+        if args.destination is None:
+            print("--destination is required with --install", file=sys.stderr)
+            return 2
+        try:
+            result = installer.install(args.install, args.destination)
+        except (installer.InstallError, OSError, ValueError) as error:
+            print(f"Installation failed: {error}", file=sys.stderr)
+            return 1
+        log(f"Installed {result.mode} Forever Flip Sync to {result.destination}")
+        return 0
     if args.export_licenses is not None:
         try:
             export_licenses(args.export_licenses)
@@ -1211,7 +1267,8 @@ def _main(args, instance=None) -> int:
         state = {}
     if args.site_prices:
         try:
-            log(SyncSession(game, repo, state, state_path, None, False, config, download_only=True).download_site_prices())
+            session = SyncSession(game, repo, state, state_path, None, False, config, download_only=True)
+            log(session.download_site_prices() if edition.FULL else session.download_free_prices())
             return 0
         except (site_link.LinkError, HTTPException, OSError, ValueError) as exc:
             log(f"Site prices: {exc}")
@@ -1222,7 +1279,7 @@ def _main(args, instance=None) -> int:
     mode = "sharing scans" if token else "scan sharing off"
     if args.download_only:
         mode = "downloads only"
-    elif site_link.load_token(folder):
+    elif edition.FULL and site_link.load_token(folder):
         mode += ", private site sync on"
     log(f"Forever Flip Sync {addon_update.sync_brand(VERSION)}: {game}. {mode}.")
     next_update = 0.0
@@ -1249,10 +1306,10 @@ def _main(args, instance=None) -> int:
 
 if __name__ == "__main__":
     # The packaged GUI has no console. Explicit command-line runs may attach to their terminal.
-    if os.name == 'nt' and sys.stdout is None and any(a in sys.argv for a in ('--console', '--once', '--site-prices', '--help', '--login', '--logout', '--update-addon')):
+    if os.name == 'nt' and sys.stdout is None and any(a in sys.argv for a in ('--console', '--once', '--site-prices', '--help', '--login', '--logout', '--update-addon', '--install')):
         import ctypes
         attached = ctypes.windll.kernel32.AttachConsole(-1)
-        if not attached and any(a in sys.argv for a in ('--console', '--login', '--update-addon')):
+        if not attached and any(a in sys.argv for a in ('--console', '--login', '--update-addon', '--install')):
             attached = ctypes.windll.kernel32.AllocConsole()
         if attached:
             sys.stdout = open('CONOUT$', 'w', encoding='utf-8', buffering=1)

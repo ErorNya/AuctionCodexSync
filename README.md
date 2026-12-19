@@ -24,7 +24,14 @@ access, so this program does the network part:
   [data repository](https://github.com/ErorNya/ForeverFlip-Data).
 - **GitHub downloads.** Sync writes community scan summaries for your realms into the
   `ForeverFlip_Shared` addon. No GitHub account is needed to download them.
-- **Site prices.** After linking the website account under **Data sources**, choose **Get site prices**
+- **7-day prices.** In the public build, choose **Get 7 day prices [Beta]** under **Auction prices**.
+  No sign-in is needed. **Get 7-day prices automatically** is on by default and works independently
+  of **Sync automatically**. The bottom bar shows the current step. When the server supplies the
+  download size, the percentage refers to the current auction house. **Price download** shows the
+  saved price count, number of auction houses and newest snapshot, or the latest error. Sync keeps
+  this result when you close the app. A site that supports the new check can confirm an unchanged
+  price pack without sending its contents again. Older sites still send the whole pack.
+- **Linked site prices.** In the account-enabled build, link the website under **Data sources** and choose **Get site prices**
   for an immediate download. **Get site prices automatically** is on by default and checks hourly when
   automatic sync is paused. Automatic sync also brings the latest site prices during its passes. Linked
   accounts can also run `ForeverFlipSync.exe --site-prices`. Sync downloads the official website pack
@@ -89,6 +96,31 @@ Players download `ForeverFlipSync.exe` from the
 [Forever Flip releases](https://github.com/ErorNya/ForeverFlip/releases). Sync and the addon share a
 version number: the addon's release tags both repositories, and the addon's release workflow builds the
 exe from this repository at the same tag.
+
+### Installing Sync
+
+Run `ForeverFlipSync.exe --setup` or choose **Settings → Install Sync…** in the packaged app.
+Select a mode, choose a writable destination with **Browse…**, then choose **Install**.
+Quit any running copy from the tray before opening `ForeverFlipSync.exe` in the selected folder.
+
+- **Portable** keeps settings and sync state in the `data` folder next to the executable. It creates
+  no shortcut or Windows startup entry. Move the entire folder together. Encrypted sign-ins are
+  tied to the Windows user and may require signing in again on another PC.
+- **Full installation** uses `%APPDATA%\ForeverFlipSync` for settings. It adds a Start menu shortcut
+  when available and writes `Uninstall-ForeverFlipSync.ps1` in the selected folder. Run that script
+  in PowerShell to remove the app. It keeps settings and unrelated files.
+
+Both modes install the same edition. Switching modes leaves the previous settings in their original
+folder. To open setup offline, run `.\ForeverFlipSync.exe --setup`. To install from a terminal,
+use a destination separate from the running executable's folder.
+
+```powershell
+.\ForeverFlipSync.exe --install portable --destination D:\Apps\ForeverFlipSync
+.\ForeverFlipSync.exe --install full --destination "$env:LOCALAPPDATA\Programs\ForeverFlipSync"
+```
+
+The installer recognises an existing copy by `ForeverFlipSync.portable.json` or
+`ForeverFlipSync.install.json`. It stages the new executable before replacing the old one.
 
 ### Upgrading to Forever Flip
 
